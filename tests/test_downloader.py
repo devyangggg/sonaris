@@ -90,6 +90,23 @@ def test_default_transport_pins_address_and_preserves_tls_hostname(tmp_path, mon
     assert b"Host: audio.example\r\n" in calls[2][1]
 
 
+def test_identified_requests_are_accepted_by_approved_hosts(tmp_path):
+    def identified_opener(request, timeout):
+        if not request.get_header("User-agent", "").startswith("SonarisPortfolio/"):
+            raise ValueError("Host refuses unidentified transfer")
+        return Response(b"approved-bytes")
+
+    destination = tmp_path / "stage"
+    digest, size = download(
+        "https://audio.example/approved.ogg", destination,
+        allowed_hosts={"audio.example"}, max_bytes=100, min_free_bytes=0,
+        opener=identified_opener, resolver=lambda host: ["8.8.8.8"],
+        free_bytes=lambda path: 1000,
+    )
+    assert destination.read_bytes() == b"approved-bytes"
+    assert (digest, size) == (hashlib.sha256(b"approved-bytes").hexdigest(), len(b"approved-bytes"))
+
+
 def test_checksum_and_redirect(tmp_path):
     payload = bytes(range(50))
     result, calls = transfer(

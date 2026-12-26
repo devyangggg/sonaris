@@ -11,6 +11,9 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 
+_USER_AGENT = "SonarisPortfolio/0.1 (https://github.com/devyangggg/sonaris; curator-approved local research)"
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -103,7 +106,7 @@ def download(
         with output:
             for redirects in range(max_redirects + 1):
                 address = _validate_url(url, allowed_hosts, resolver)
-                request = Request(url, headers={"Accept-Encoding": "identity"})
+                request = Request(url, headers={"Accept-Encoding": "identity", "User-Agent": _USER_AGENT})
                 open_request = opener
                 if open_request is None:
                     open_request = build_opener(
