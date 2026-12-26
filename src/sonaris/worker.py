@@ -12,6 +12,7 @@ from uuid import uuid4
 from .analyzer import Analyzer
 from .catalogue import CatalogRepository
 from .config import Settings
+from .domain import ANALYSIS_VERSION
 from .query import cleanup_terminal_jobs, expire_jobs, process_job
 from .storage import LocalObjectStore, ObjectStore
 
@@ -35,6 +36,12 @@ def run_once(repository, store, analyzer, worker_id: str) -> bool:
     job_id = job["job_id"]
     lease_token = job["lease_token"]
     try:
+        if job["version"] != ANALYSIS_VERSION:
+            repository.update_analysis_job(job_id, {
+                "status": "failed", "stage": "stale_version", "progress": 1.0,
+                "error": {"code": "stale_version", "message": "Requeue for the active analysis version."},
+            }, lease_token=lease_token)
+            return True
         repository.update_analysis_job(job_id, {"stage": "analyzing", "progress": 0.2}, lease_token=lease_token)
         with TemporaryDirectory(prefix="sonaris-analysis-") as scratch:
             path = Path(scratch) / "original"

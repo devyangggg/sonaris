@@ -1,18 +1,25 @@
 """Rights-aware persistent catalogue and durable local job repository."""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import asdict
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
 
-from sonaris.domain import ANALYSIS_VERSION, Analysis, AspectFeature, Candidate, Permissions, RightsRecord
+from sonaris.domain import (
+    ANALYSIS_VERSION,
+    Analysis,
+    AspectFeature,
+    Candidate,
+    Permissions,
+    RightsRecord,
+)
 from sonaris.storage import LocalObjectStore, ObjectStore
 
 
@@ -157,6 +164,7 @@ class CatalogRepository:
         path = Path(path)
         if analysis is None:
             import soundfile as sf
+
             from sonaris.config import Settings
 
             settings = Settings.from_env()
@@ -250,7 +258,7 @@ class CatalogRepository:
 
     def get_candidate(self, track_id: str) -> Candidate | None:
         with self._lock:
-            row = self._execute("SELECT t.*, a.data AS analysis_data, r.data AS rights_data FROM tracks t JOIN rights r ON r.rights_id=t.rights_id JOIN analyses a ON a.track_id=t.track_id WHERE t.track_id=? ORDER BY a.created_at DESC, a.version DESC LIMIT 1", (track_id,)).fetchone()
+            row = self._execute("SELECT t.*, a.data AS analysis_data, r.data AS rights_data FROM tracks t JOIN rights r ON r.rights_id=t.rights_id JOIN analyses a ON a.track_id=t.track_id AND a.version=? WHERE t.track_id=?", (ANALYSIS_VERSION, track_id)).fetchone()
         if not row:
             return None
         rights = json.loads(row["rights_data"])
@@ -266,7 +274,7 @@ class CatalogRepository:
 
     def get_track(self, track_id: str) -> dict | None:
         with self._lock:
-            row = self._execute("SELECT t.*, r.data AS rights_data, (SELECT 1 FROM analyses a WHERE a.track_id=t.track_id LIMIT 1) AS analyzed, (SELECT status FROM analysis_jobs j WHERE j.track_id=t.track_id ORDER BY CASE status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC LIMIT 1) AS job_status FROM tracks t JOIN rights r ON r.rights_id=t.rights_id WHERE t.track_id=?", (track_id,)).fetchone()
+            row = self._execute("SELECT t.*, r.data AS rights_data, (SELECT 1 FROM analyses a WHERE a.track_id=t.track_id AND a.version=?) AS analyzed, (SELECT status FROM analysis_jobs j WHERE j.track_id=t.track_id AND j.version=? AND j.status IN ('queued','processing','failed') ORDER BY CASE status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC LIMIT 1) AS job_status FROM tracks t JOIN rights r ON r.rights_id=t.rights_id WHERE t.track_id=?", (ANALYSIS_VERSION, ANALYSIS_VERSION, track_id)).fetchone()
         if not row:
             return None
         rights = json.loads(row["rights_data"])

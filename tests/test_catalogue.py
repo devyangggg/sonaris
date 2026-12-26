@@ -1,15 +1,15 @@
-from dataclasses import replace
 import hashlib
 import json
 import os
 import threading
 import time
 import wave
+from dataclasses import replace
 
 import pytest
 
 from sonaris.catalogue import CatalogRepository
-from sonaris.domain import Analysis, AspectFeature, Permissions, RightsRecord
+from sonaris.domain import ANALYSIS_VERSION, Analysis, AspectFeature, Permissions, RightsRecord
 from sonaris.storage import LocalObjectStore
 
 
@@ -31,7 +31,7 @@ def setup_catalogue(tmp_path):
     path.write_bytes(b"synthetic nonmusical data")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     feature = AspectFeature("rhythm", "ready", (0.6, 0.8), {}, "f1")
-    analysis = Analysis(digest, 1.0, "v1", {"rhythm": feature})
+    analysis = Analysis(digest, 1.0, ANALYSIS_VERSION, {"rhythm": feature})
     rights = RightsRecord("right-a", "source-a", "owner", "license", "evidence", Permissions(catalogue_storage=True, catalogue_analysis=True, recommendation_visibility=True), True)
     return repo, store, path, analysis, rights, url
 
@@ -68,8 +68,6 @@ def test_manifest_registration_queues_analysis_and_shares_local_root(tmp_path, m
 
 
 def test_supplied_analysis_completes_queued_matching_version(setup_catalogue):
-    from sonaris.domain import ANALYSIS_VERSION
-
     repo, _, path, analysis, rights, _ = setup_catalogue
     repo.approve_rights(rights)
     make_silent_wav(path)
@@ -80,6 +78,46 @@ def test_supplied_analysis_completes_queued_matching_version(setup_catalogue):
     assert repo.get_track(track_id)["analysis_status"] == "ready"
     assert repo.get_candidate(track_id).analysis == supplied
     assert repo.claim_analysis_job() is None
+
+
+def test_only_active_analysis_and_jobs_are_visible(setup_catalogue):
+    repo, _, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    drums = AspectFeature("drums", "ready", (0.6, 0.8), {}, "f1")
+    stale = replace(analysis, version="dsp-v1", features={"drums": drums})
+    track_id = register(repo, path, stale)
+
+    assert repo.get_candidate(track_id) is None
+    assert repo.list_candidates() == []
+    assert repo.get_track(track_id)["analysis_status"] == "not_run"
+    assert repo.list_tracks()[0]["analysis_status"] == "not_run"
+
+    repo.enqueue_analysis_job("old", track_id, version="dsp-v1")
+    assert repo.get_track(track_id)["analysis_status"] == "not_run"
+    repo.update_analysis_job("old", {"status": "failed"})
+    assert repo.get_track(track_id)["analysis_status"] == "not_run"
+    repo.enqueue_analysis_job("active", track_id)
+    assert repo.get_track(track_id)["analysis_status"] == "queued"
+    active_job = repo.claim_analysis_job(now=10)
+    assert active_job["id"] == "active"
+    assert repo.get_track(track_id)["analysis_status"] == "processing"
+    repo.update_analysis_job("active", {"status": "failed"}, lease_token=active_job["lease_token"], now=11)
+    assert repo.get_track(track_id)["analysis_status"] == "failed"
+    repo.update_analysis_job("active", {"status": "completed"})
+    assert repo.get_track(track_id)["analysis_status"] == "not_run"
+
+    repo.save_analysis(track_id, analysis)
+    assert repo.get_track(track_id)["analysis_status"] == "ready"
+    assert repo.list_tracks()[0]["analysis_status"] == "ready"
+    assert repo.get_candidate(track_id).analysis == analysis
+    assert [candidate.analysis for candidate in repo.list_candidates()] == [analysis]
+    assert {row["version"] for row in repo._execute("SELECT version FROM analyses WHERE track_id=?", (track_id,)).fetchall()} == {"dsp-v1", ANALYSIS_VERSION}
+
+    repo.approve_rights(replace(rights, verified=False))
+    assert repo.get_candidate(track_id) is None
+    assert repo.list_candidates() == []
+    assert repo.get_track(track_id) is None
+    assert repo.list_tracks() == []
 
 
 def test_deferred_registration_rejects_corrupt_input_before_storage(setup_catalogue):
@@ -125,9 +163,9 @@ def test_idempotence_source_rights_persistence_and_shared_delete(setup_catalogue
     assert restarted.get_candidate(a).analysis == analysis
     assert restarted.get_candidate(a).rights.model_training is False
     assert restarted.get_candidate(b).rights.model_training is True
-    changed = replace(analysis, version="v2")
+    changed = replace(analysis, version="dsp-v1")
     restarted.save_analysis(a, changed)
-    assert restarted.get_candidate(a).analysis == changed
+    assert restarted.get_candidate(a).analysis == analysis
     object_path = store.root / "catalog" / analysis.sha256
     assert object_path.read_bytes() == path.read_bytes()
     restarted.delete_track(a)
@@ -179,7 +217,7 @@ def test_shared_original_survives_registration_outage_and_first_delete(setup_cat
 
 
 def test_failed_registration_does_not_delete_shared_original(setup_catalogue, monkeypatch, tmp_path):
-    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo, _, path, analysis, rights, _ = setup_catalogue
     repo.approve_rights(rights)
     first = register(repo, path, analysis)
     repo.approve_rights(replace(rights, rights_id="right-b"))
@@ -213,7 +251,7 @@ def test_simultaneous_claims_across_connections(setup_catalogue):
             try:
                 barrier.wait(timeout=5)
                 results.append(getattr(connection, method)(name, now=10))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
         threads = [threading.Thread(target=claim, args=(connection, name))
@@ -234,7 +272,7 @@ def test_simultaneous_claims_across_connections(setup_catalogue):
 def test_enrollment_requires_approved_exact_hash(setup_catalogue):
     repo, _, path, analysis, rights, _ = setup_catalogue
     repo.approve_rights(rights)
-    kwargs = dict(rights_id=rights.rights_id, owner_id=rights.owner_id, title="T", artist="A", analysis=analysis, enrollment=True)
+    kwargs = {"rights_id": rights.rights_id, "owner_id": rights.owner_id, "title": "T", "artist": "A", "analysis": analysis, "enrollment": True}
     with pytest.raises(PermissionError):
         repo.register_file(path, **kwargs)
     repo.approve_rights(replace(rights, approved_sha256="0" * 64))
@@ -359,5 +397,5 @@ def test_expired_analysis_worker_cannot_write(setup_catalogue, monkeypatch):
     monkeypatch.setattr("sonaris.catalogue.time.time", lambda: 21)
     with pytest.raises(PermissionError):
         repo.save_analysis(track_id, replace(analysis, version="stale"), job_id="analysis", lease_token=first["lease_token"])
-    repo.save_analysis(track_id, replace(analysis, version="current"), job_id="analysis", lease_token=second["lease_token"])
-    assert repo.get_candidate(track_id).analysis.version == "current"
+    repo.save_analysis(track_id, analysis, job_id="analysis", lease_token=second["lease_token"])
+    assert repo.get_candidate(track_id).analysis.version == ANALYSIS_VERSION

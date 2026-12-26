@@ -86,6 +86,50 @@ def test_upload_rank_then_promote_and_purge(setup):
     assert "audio_key" not in job
 
 
+def test_drum_only_rejects_unmeasured_reference_without_hiding_other_aspects(setup):
+    root, repo, _, client = setup
+    analyzer = Analyzer()
+    track_ids = []
+    for index in range(2):
+        path = root / f"percussive-{index}.wav"
+        path.write_bytes(audio_bytes(index))
+        repo.approve_rights(rights(f"reviewed-{index}", "owner"))
+        track_ids.append(repo.register_file(
+            path, rights_id=f"reviewed-{index}", title=f"Numeric {index}",
+            artist="Synthetic", owner_id="owner", analysis=analyzer.analyze(path),
+        ))
+
+    denied = client.post("/v1/search", json={"track_id": track_ids[0], "aspects": ["drums"]})
+    assert denied.status_code == 422
+    assert denied.json()["error"]["code"] == "invalid_query"
+    assert "Reference has no available selected aspect" in denied.json()["error"]["message"]
+    assert "drums: no local separator configured" in denied.json()["error"]["message"]
+    usable = client.post("/v1/search", json={
+        "track_id": track_ids[0], "aspects": ["drums", "overall"],
+    })
+    assert usable.status_code == 200
+    assert [item["track_id"] for item in usable.json()["results"]] == [track_ids[1]]
+    assert usable.json()["results"][0]["aspects"].keys() == {"overall"}
+
+
+def test_uploaded_drum_only_query_reports_unavailable_and_purges_audio(setup):
+    _, repo, store, client = setup
+    response = client.post(
+        "/v1/search/jobs",
+        data={"options": json.dumps({"aspects": ["drums"]})},
+        files={"audio": ("numeric.wav", audio_bytes(44), "audio/wav")},
+    )
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert run_once(repo, store, Analyzer(), "worker")
+    job = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["error"]["code"] == "no_comparable_aspects"
+    assert "Reference has no available selected aspect" in job["error"]["message"]
+    assert "drums: no local separator configured" in job["error"]["message"]
+    assert not list((store.root / "queries").rglob("audio"))
+
+
 def test_denied_and_invalid_audio_cleanup(setup):
     _, repo, store, client = setup
     repo.approve_rights(rights("rights", "actual-owner", hashlib.sha256(audio_bytes(30)).hexdigest()))

@@ -35,7 +35,7 @@ def lyrics_feature(text: str | None) -> AspectFeature:
     return feature("lyrics", np.log1p(bins), {"word_count": float(len(words)), "method": "hashed word counts"})
 
 
-def analyze_signal(samples: np.ndarray, rate: int, quality: tuple[str, ...] = ()) -> dict[str, AspectFeature]:
+def analyze_signal(samples: np.ndarray, rate: int, quality: tuple[str, ...] = (), *, measured_drums: bool = False) -> dict[str, AspectFeature]:
     # A fixed frame grid pools over the entire recording, not exposed sections.
     frequencies, times, spectrum = stft(samples, fs=rate, nperseg=1024, noverlap=512, boundary=None, padded=False)
     magnitude = np.abs(spectrum).astype(np.float64)
@@ -74,23 +74,25 @@ def analyze_signal(samples: np.ndarray, rate: int, quality: tuple[str, ...] = ()
             tempo_bins[index] = selected.max() if len(selected) else 0
     rhythm = feature("rhythm", np.r_[tempo_bins, np.mean(flux), np.std(flux), np.mean(flux > flux.mean() + flux.std())], {"tempo_bpm": tempo, "periodicity": float(periodicity.max()) if len(lags) else 0.0, "method": "spectral flux autocorrelation"}, quality)
 
-    # These are explicitly mix-derived proxies, not evidence that an instrument
-    # is present. Require measurable transient or low-frequency energy first.
-    proxy_quality = quality + ("mix_proxy",)
-    flux_mean = float(np.mean(flux))
-    transient_threshold = flux_mean + 2 * float(np.std(flux))
-    transients = flux > transient_threshold
-    if flux_mean > 1e-8 and np.count_nonzero(transients) >= 2 and float(np.max(flux)) > 3 * flux_mean:
-        onset_bands = []
-        for lo, hi in zip([35, 100, 250, 500, 1000, 2000, 4000], [100, 250, 500, 1000, 2000, 4000, rate / 2 + 1]):
-            band_flux = np.maximum(np.diff(magnitude[(frequencies >= lo) & (frequencies < hi)], axis=1), 0).sum(axis=0)
-            onset_bands.append(float(band_flux[transients].sum()))
-        onset_bands = np.asarray(onset_bands)
-        onset_bands /= max(float(onset_bands.sum()), 1e-20)
-        drums = feature("drums", np.r_[tempo_bins, onset_bands, np.mean(transients), np.std(flux) / flux_mean], {"method": "mix percussive onset and band-pattern proxy; not isolated drums", "transient_density": float(np.mean(transients))}, proxy_quality)
-    else:
-        drums = unavailable("drums", "low_confidence", "insufficient distinct transients for mix proxy", proxy_quality)
+    # Drum onset patterns are only meaningful here on a supplied drum stem.
+    drums = None
+    if measured_drums:
+        flux_mean = float(np.mean(flux))
+        transient_threshold = flux_mean + 2 * float(np.std(flux))
+        transients = flux > transient_threshold
+        if flux_mean > 1e-8 and np.count_nonzero(transients) >= 2 and float(np.max(flux)) > 3 * flux_mean:
+            onset_bands = []
+            for lo, hi in zip([35, 100, 250, 500, 1000, 2000, 4000], [100, 250, 500, 1000, 2000, 4000, rate / 2 + 1]):
+                band_flux = np.maximum(np.diff(magnitude[(frequencies >= lo) & (frequencies < hi)], axis=1), 0).sum(axis=0)
+                onset_bands.append(float(band_flux[transients].sum()))
+            onset_bands = np.asarray(onset_bands)
+            onset_bands /= max(float(onset_bands.sum()), 1e-20)
+            drums = feature("drums", np.r_[tempo_bins, onset_bands, np.mean(transients), np.std(flux) / flux_mean], {"method": "stem percussive onset and band pattern", "transient_density": float(np.mean(transients))}, quality)
+        else:
+            drums = unavailable("drums", "low_confidence", "insufficient distinct transients in drum stem", quality)
 
+    # Low-frequency energy is a mix proxy, not evidence that bass is present.
+    proxy_quality = quality + ("mix_proxy",)
     low_mask = (frequencies >= 35) & (frequencies < 250)
     low_power = power[low_mask]
     low_total = float(low_power.sum())
@@ -122,4 +124,7 @@ def analyze_signal(samples: np.ndarray, rate: int, quality: tuple[str, ...] = ()
     centroid_shape = np.array([np.mean(centroid[s]) / (rate / 2) if len(s) else 0 for s in sections])
     structure = feature("structure", np.r_[energy_shape, centroid_shape], {"method": "coarse pooled dynamics and spectrum"}, quality)
     overall = feature("overall", np.r_[bands, chroma, tempo_bins, energy_shape, centroid_shape, production_values[7:]], {"method": "pooled mix DSP"}, quality)
-    return {f.aspect: f for f in (rhythm, drums, bass, melody, harmony, production, structure, overall)}
+    result = {f.aspect: f for f in (rhythm, bass, melody, harmony, production, structure, overall)}
+    if drums is not None:
+        result["drums"] = drums
+    return result

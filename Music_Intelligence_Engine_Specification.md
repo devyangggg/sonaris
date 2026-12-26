@@ -244,7 +244,7 @@ Apply the identical preprocessing, internal windowing, pooling and extractor ver
 
 ### 7.3 Source separation and models
 
-Demucs/equivalent is a candidate stem separator; outputs are *estimates*, not exact stems. Evaluate artifacts and silent stems. Use mix fallback or unavailable status when separation fails. Do not expose, retain or play extracted stems from uploaded references, including enrolled originals. Analyze only rights-verified catalogue assets or user-provided audio for the requested query inference; enrollment is separately gated. Capture device, model/checkpoint ID, inference configuration, duration and errors. Separate model wrappers from feature extractors so a different separator/encoder can be swapped in.
+Demucs/equivalent is a candidate stem separator; outputs are *estimates*, not exact stems. Evaluate artifacts and silent stems. Do not infer drums from full-mix attacks: piano attacks can look percussive, so drum matching requires a measured drum stem and remains unavailable without a configured separator. Bass may retain an explicitly labeled mix proxy; vocals require a stem. Do not expose, retain or play extracted stems from uploaded references, including enrolled originals. Analyze only rights-verified catalogue assets or user-provided audio for the requested query inference; enrollment is separately gated. Capture device, model/checkpoint ID, inference configuration, duration and errors. Separate model wrappers from feature extractors so a different separator/encoder can be swapped in.
 
 ## 8. ML implementation strategy
 

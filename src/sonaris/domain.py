@@ -5,7 +5,7 @@ from math import isfinite
 
 ASPECTS = ("rhythm", "drums", "bass", "melody", "harmony", "vocals", "lyrics", "production", "structure", "overall")
 TOP_RESULTS = 5
-ANALYSIS_VERSION = "dsp-v1"
+ANALYSIS_VERSION = "dsp-v2"
 ASPECT_STATES = frozenset({"ready", "missing_input", "low_confidence", "failed", "not_run", "not_permitted"})
 
 

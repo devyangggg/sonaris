@@ -95,7 +95,15 @@ def rank(
 
     active = {a: reference.features[a] for a in aspects if weights[a] > 0 and _usable(reference.features.get(a))}
     if not active:
-        raise ValueError("Reference has no available selected aspect with positive weight")
+        reasons = [
+            f"{aspect}: {item.descriptors['reason']}"
+            for aspect in aspects
+            if weights[aspect] > 0
+            and (item := reference.features.get(aspect)) is not None
+            and isinstance(item.descriptors.get("reason"), str)
+        ]
+        detail = f" ({'; '.join(reasons)})" if reasons else ""
+        raise ValueError(f"Reference has no available selected aspect with positive weight{detail}")
     # Scale weights to avoid overflow without changing ratios.
     scale = max(weights[a] for a in active)
     total_weight = math.fsum(weights[a] / scale for a in active)

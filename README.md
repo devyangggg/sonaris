@@ -5,7 +5,7 @@ Local, rights-aware whole-song similarity search. Analyze an approved catalogue 
 ## What runs
 
 - Python 3.11+, `uv`, SQLite and a private local object root for the pilot; optional PostgreSQL + pgvector and S3-compatible storage (MinIO locally) use the same interfaces. The React + TypeScript/Vite dashboard is compiled to static files served by FastAPI; in development Vite proxies to the API. TanStack Query manages frontend requests and upload-job polling. A separate Python worker handles durable catalogue analysis and uploaded-reference jobs.
-- Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a pretrained music model or a calibrated probability of liking a track. Drum/bass representations from the mix are labeled proxies. Vocals require a locally supplied separator; otherwise that aspect is unavailable. Lyrics require separately authorized text.
+- Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a pretrained music model or a calibrated probability of liking a track. Bass from the mix is a labeled proxy, not verified instrument presence. Drums and vocals require a locally supplied separator; without one, these aspects are unavailable, and drum-only/vocal-only searches return a clear unavailable-reference error rather than ranking piano transients. Lyrics require separately authorized text.
 - For a search, only comparable available aspects contribute; their score is a weighted average and coverage reports the share of usable reference weight. A candidate with no comparable aspect is excluded. Results sort descending, with stable ID ties; fewer than five results are valid.
 
 No recordings, checkpoints, credentials or private rights evidence are included. The local acquisition CLI accepts only curator-reviewed direct HTTPS recordings; it does not discover or approve sources. Do not fetch protected recordings or add any media to Git. The application does not provision paid cloud infrastructure.
@@ -76,6 +76,15 @@ uv run python -m sonaris.cli list-tracks
 ```
 
 The worker analyzes registered tracks and indexes compatible whole-song features. `POST /v1/analysis/jobs` can enqueue/retry a registered track. During upload search, tick enrollment only when the file matches the exact-file-bound reviewed rights ID and owner ID. The current search is scored **before** the contribution is indexed, so it cannot recommend itself. Training requires a separate verified `model_training` grant. Without verified enrollment, the staging object and derived query data are purged after the job; short-lived orphan cleanup also handles interrupted work. Configure S3 lifecycle expiration for `queries/` before using a remote bucket. Do not place a public CDN or audio playback URL in front of catalogue originals.
+
+When extractor behavior changes, previously stored analysis remains historical and must not be searched as the active version. Queue eligible tracks without the current analysis version, then run the same worker until the returned pending count has completed:
+
+```sh
+uv run python -m sonaris.cli reindex-catalogue
+uv run python -m sonaris.worker --once  # repeat for each pending track, or run the worker continuously
+```
+
+The command is safe to repeat; it does not duplicate queued analysis jobs. A newly uploaded reference analyzed with the current version cannot compare with stale catalogue vectors.
 
 ### Curator-approved local downloads
 

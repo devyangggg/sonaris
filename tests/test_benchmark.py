@@ -31,7 +31,7 @@ def setup_catalogue(tmp_path):
         repo.approve_rights(rights)
         features = {a: AspectFeature(a, "ready", vector, {}, "v1")
                     for a, vector in (("overall", overall[i]), ("rhythm", rhythm[i]))}
-        analysis = Analysis(digest, 1, "dsp-v1", features)
+        analysis = Analysis(digest, 1, ANALYSIS_VERSION, features)
         track = repo.register_file(path, rights_id=rights.rights_id, title=str(i), artist=str(i),
                                    owner_id="owner", analysis=analysis)
         items.append(ManifestItem(track, f"recording-{i}", f"artist-{i}", digest,

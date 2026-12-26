@@ -3,10 +3,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from uuid import uuid4
 
 from sonaris.catalogue import CatalogRepository
 from sonaris.config import Settings
-from sonaris.domain import Permissions, RightsRecord
+from sonaris.domain import ANALYSIS_VERSION, Permissions, RightsRecord
 
 
 def main(argv=None):
@@ -22,6 +23,7 @@ def main(argv=None):
     remove = commands.add_parser("delete-track")
     remove.add_argument("track_id")
     commands.add_parser("list-tracks")
+    commands.add_parser("reindex-catalogue", help="queue eligible tracks missing the active analysis version")
     args = parser.parse_args(argv)
     repo = CatalogRepository(args.database_url or Settings.from_env().database_url)
     repo.init_schema()
@@ -51,6 +53,12 @@ def main(argv=None):
         repo.delete_track(args.track_id)
     elif args.command == "list-tracks":
         print(json.dumps(repo.list_tracks(), indent=2))
+    elif args.command == "reindex-catalogue":
+        pending = [track["track_id"] for track in repo.list_tracks()
+                   if repo.get_candidate(track["track_id"]) is None]
+        for track_id in pending:
+            repo.enqueue_analysis_job(uuid4().hex, track_id, ANALYSIS_VERSION)
+        print(json.dumps({"analysis_version": ANALYSIS_VERSION, "pending_tracks": len(pending)}))
 
 
 if __name__ == "__main__":

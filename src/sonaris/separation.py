@@ -19,7 +19,7 @@ class Separator(Protocol):
 def stem_features(samples: np.ndarray, sample_rate: int, separator: Separator | None, quality: tuple[str, ...], mix_features: dict[str, AspectFeature]) -> dict[str, AspectFeature]:
     names = ("drums", "bass", "vocals")
     if separator is None:
-        return {"drums": mix_features["drums"], "bass": mix_features["bass"], "vocals": unavailable("vocals", "missing_input", "no local separator configured", quality)}
+        return {"drums": unavailable("drums", "missing_input", "no local separator configured", quality), "bass": mix_features["bass"], "vocals": unavailable("vocals", "missing_input", "no local separator configured", quality)}
     stems = separator.separate(samples, sample_rate)
     mix_rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
     result = {}
@@ -34,7 +34,7 @@ def stem_features(samples: np.ndarray, sample_rate: int, separator: Separator | 
         if stem_rms < max(1e-5, mix_rms * 0.01):
             result[name] = unavailable(name, "low_confidence", "separated stem has insufficient energy", quality + ("estimated_stem",))
             continue
-        measured = analyze_signal(stem, sample_rate, quality + ("estimated_stem",))
+        measured = analyze_signal(stem, sample_rate, quality + ("estimated_stem",), measured_drums=name == "drums")
         proxy = measured[name if name in ("drums", "bass") else "production"]
         if proxy.vector is None:
             result[name] = unavailable(name, "low_confidence", "stem features could not be measured", quality + ("estimated_stem",))
