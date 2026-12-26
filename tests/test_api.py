@@ -1,0 +1,257 @@
+import hashlib
+import io
+import json
+import threading
+
+import numpy as np
+import pytest
+import soundfile as sf
+from fastapi.testclient import TestClient
+
+from sonaris.analyzer import Analyzer
+from sonaris.api import create_app
+from sonaris.catalogue import CatalogRepository
+from sonaris.config import Settings
+from sonaris.domain import Permissions, RightsRecord
+from sonaris.storage import LocalObjectStore
+from sonaris.query import expire_jobs
+from sonaris.worker import run_once
+
+
+def audio_bytes(seed):
+    rng = np.random.default_rng(seed)
+    samples = (rng.standard_normal(44100) * 0.12).astype("float32")
+    output = io.BytesIO()
+    sf.write(output, samples, 22050, format="WAV")
+    return output.getvalue()
+
+
+@pytest.fixture
+def setup(tmp_path):
+    store = LocalObjectStore(tmp_path / "objects")
+    repo = CatalogRepository(f"sqlite:///{tmp_path / 'test.db'}", object_store=store)
+    repo.init_schema()
+    settings = Settings(max_upload_bytes=200000, job_ttl_seconds=3600)
+    client = TestClient(create_app(repo, store, settings, local_only=False))
+    return tmp_path, repo, store, client
+
+
+def rights(record_id, owner, digest=None, verified=True):
+    return RightsRecord(rights_id=record_id, source_id=record_id, owner_id=owner,
+                        license_identifier="test", evidence="local test approval", verified=verified,
+                        approved_sha256=digest,
+                        permissions=Permissions(catalogue_storage=True, catalogue_analysis=True,
+                                                recommendation_visibility=True))
+
+
+def submit(client, data, enrollment=None):
+    options = {"aspects": ["overall"]}
+    if enrollment is not None:
+        options["catalogue_enrollment"] = enrollment
+    return client.post("/v1/search/jobs", data={"options": json.dumps(options)},
+                       files={"audio": ("noise.wav", data, "audio/wav")})
+
+
+def test_upload_rank_then_promote_and_purge(setup):
+    root, repo, store, client = setup
+    analyzer = Analyzer()
+    for i in range(6):
+        path = root / f"{i}.wav"
+        path.write_bytes(audio_bytes(i))
+        repo.approve_rights(rights(f"catalog-{i}", "owner"))
+        repo.register_file(path, rights_id=f"catalog-{i}", title=f"Noise {i}",
+                           artist="Synthetic", owner_id="owner", analysis=analyzer.analyze(path))
+    data = audio_bytes(20)
+    digest = hashlib.sha256(data).hexdigest()
+    repo.approve_rights(rights("contribution", "uploader", digest))
+    response = submit(client, data, {"requested": True, "approved_rights_record_id": "contribution",
+                                     "owner_id": "uploader", "title": "Upload", "artist": "Synthetic"})
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert client.get(f"/v1/search/jobs/{job_id}").json()["status"] == "queued"
+    assert run_once(repo, store, analyzer, "test-worker")
+    job = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert job["status"] == "completed"
+    assert len(job["results"]) == 5
+    assert [hit["score"] for hit in job["results"]] == sorted(
+        (hit["score"] for hit in job["results"]), reverse=True
+    )
+    assert len({hit["track_id"] for hit in job["results"]}) == 5
+    assert all(0 <= hit["coverage"] <= 1 for hit in job["results"])
+    assert job["enrollment"]["status"] == "enrolled"
+    assert len(repo.list_candidates()) == 7
+    assert job["enrollment"]["track_id"] not in {hit["track_id"] for hit in job["results"]}
+    assert job["enrollment"]["training_permitted"] is False
+    assert not list((store.root / "queries").rglob("audio"))
+    assert "audio_key" not in job
+
+
+def test_denied_and_invalid_audio_cleanup(setup):
+    _, repo, store, client = setup
+    repo.approve_rights(rights("rights", "actual-owner", hashlib.sha256(audio_bytes(30)).hexdigest()))
+    response = submit(client, audio_bytes(30), {"requested": True, "approved_rights_record_id": "rights",
+                                               "owner_id": "other"})
+    job_id = response.json()["job_id"]
+    run_once(repo, store, Analyzer(), "worker")
+    result = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert result["status"] == "completed"
+    assert result["results"] == []
+    assert result["enrollment"]["status"] == "denied"
+    assert repo.list_tracks() == []
+    response = submit(client, b"not audio")
+    job_id = response.json()["job_id"]
+    run_once(repo, store, Analyzer(), "worker")
+    assert client.get(f"/v1/search/jobs/{job_id}").json()["status"] == "failed"
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_pending_track_is_visible_and_can_be_analyzed(setup):
+    root, repo, store, client = setup
+    path = root / "pending.wav"
+    path.write_bytes(audio_bytes(72))
+    repo.approve_rights(rights("pending", "owner"))
+    track_id = repo.register_file(path, rights_id="pending", title="Pending", artist="Synthetic",
+                                  owner_id="owner")
+    listing = client.get("/v1/tracks").json()["tracks"]
+    assert any(t["track_id"] == track_id and t["analysis_status"] == "queued" for t in listing)
+    detail = client.get(f"/v1/tracks/{track_id}").json()
+    assert detail["analysis_status"] == "queued"
+    assert detail["available_aspects"] == []
+    unavailable = client.get(f"/v1/tracks/{track_id}/analysis")
+    assert unavailable.status_code == 409
+    assert unavailable.json()["error"]["code"] == "analysis_unavailable"
+    first = client.post("/v1/analysis/jobs", json={"track_id": track_id})
+    assert first.status_code == 202
+    assert run_once(repo, store, Analyzer(), "worker")
+    assert client.get(f"/v1/tracks/{track_id}").json()["analysis_status"] == "ready"
+    assert client.get(f"/v1/tracks/{track_id}/analysis").status_code == 200
+
+
+def test_unselected_weight_validation(setup):
+    _, _, _, client = setup
+    options = json.dumps({"aspects": ["rhythm"], "weights": {"rhythm": 1, "vocals": 1}})
+    response = client.post("/v1/search/jobs", data={"options": options},
+                           files={"audio": ("noise.wav", audio_bytes(73), "audio/wav")})
+    assert response.status_code == 422
+
+
+def test_missing_requested_vocals_returns_clear_error_and_purges_upload(setup):
+    _, repo, store, client = setup
+    response = client.post(
+        "/v1/search/jobs",
+        data={"options": json.dumps({"aspects": ["vocals"]})},
+        files={"audio": ("noise.wav", audio_bytes(51), "audio/wav")},
+    )
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert run_once(repo, store, Analyzer(), "worker")
+    result = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert result["status"] == "failed"
+    assert result["error"]["code"] == "no_comparable_aspects"
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_http_cancellation_and_analysis_job(setup):
+    root, repo, store, client = setup
+    analyzer = Analyzer()
+    path = root / "original.wav"
+    path.write_bytes(audio_bytes(42))
+    repo.approve_rights(rights("original", "owner"))
+    track = repo.register_file(path, rights_id="original", title="Noise", artist="Synthetic",
+                               owner_id="owner", analysis=analyzer.analyze(path))
+    response = client.post("/v1/analysis/jobs", json={"track_id": track})
+    assert response.status_code == 202
+    analysis_job = response.json()["job_id"]
+    again = client.post("/v1/analysis/jobs", json={"track_id": track})
+    assert again.json()["job_id"] == analysis_job
+    assert run_once(repo, store, analyzer, "worker")
+    assert client.get(f"/v1/analysis/jobs/{analysis_job}").json()["status"] == "completed"
+
+    job = submit(client, audio_bytes(43)).json()["job_id"]
+    assert client.delete(f"/v1/search/jobs/{job}").status_code == 202
+    assert run_once(repo, store, analyzer, "worker")
+    assert client.get(f"/v1/search/jobs/{job}").json()["status"] == "cancelled"
+    assert client.delete(f"/v1/search/jobs/{job}").status_code == 409
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_staging_expiry_cannot_enqueue_late_upload(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+
+    class BlockingStore(LocalObjectStore):
+        def upload(self, path, key):
+            if key.startswith("queries/"):
+                entered.set()
+                assert release.wait(5)
+            super().upload(path, key)
+
+    store = BlockingStore(tmp_path / "objects")
+    repo = CatalogRepository(f"sqlite:///{tmp_path / 'test.db'}", object_store=store)
+    repo.init_schema()
+    client = TestClient(create_app(repo, store, Settings(job_ttl_seconds=1), local_only=False))
+    responses = []
+    uploader = threading.Thread(target=lambda: responses.append(submit(client, audio_bytes(55))))
+    uploader.start()
+    try:
+        assert entered.wait(5)
+        import time
+        assert expire_jobs(repo, store, time.time() + 10) == 1
+    finally:
+        release.set()
+        uploader.join(5)
+    assert not uploader.is_alive()
+    assert responses[0].status_code == 410
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_running_job_progress_and_cancellation(setup):
+    _, repo, store, client = setup
+    entered, release = threading.Event(), threading.Event()
+
+    class BlockingAnalyzer:
+        def analyze(self, path, *, lyrics=None):
+            entered.set()
+            assert release.wait(5)
+            return Analyzer().analyze(path, lyrics=lyrics)
+
+    job = submit(client, audio_bytes(50)).json()["job_id"]
+    worker = threading.Thread(target=run_once, args=(repo, store, BlockingAnalyzer(), "worker"))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        progress = client.get(f"/v1/search/jobs/{job}").json()
+        assert progress["status"] == "processing"
+        assert progress["stage"] == "analyzing"
+        assert progress["progress"] == 0.2
+        assert client.delete(f"/v1/search/jobs/{job}").status_code == 202
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert client.get(f"/v1/search/jobs/{job}").json()["status"] == "cancelled"
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_approved_record_does_not_authorize_different_bytes(setup):
+    _, repo, store, client = setup
+    repo.approve_rights(rights("rights", "owner", hashlib.sha256(audio_bytes(45)).hexdigest()))
+    job = submit(client, audio_bytes(46), {"requested": True, "approved_rights_record_id": "rights",
+                                          "owner_id": "owner"}).json()["job_id"]
+    assert run_once(repo, store, Analyzer(), "worker")
+    result = client.get(f"/v1/search/jobs/{job}").json()
+    assert result["status"] == "completed"
+    assert result["enrollment"]["status"] == "denied"
+    assert repo.list_tracks() == []
+
+
+def test_bounds_and_remote_access(setup):
+    _, repo, store, client = setup
+    assert submit(client, b"x" * 200001).status_code == 413
+    body = (b'--boundary\r\nContent-Disposition: form-data; name="audio"; filename="x.wav"\r\n'
+            b"Content-Type: audio/wav\r\n\r\n" + b"x" * 800000 + b"\r\n--boundary--\r\n")
+    response = client.post("/v1/search/jobs", content=(body[i:i + 8192] for i in range(0, len(body), 8192)),
+                           headers={"Content-Type": "multipart/form-data; boundary=boundary"})
+    assert response.status_code == 413
+    assert not list((store.root / "queries").rglob("audio"))
+    local_only = TestClient(create_app(repo, store, Settings(), local_only=True))
+    assert local_only.get("/health").status_code == 403
