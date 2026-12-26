@@ -3,6 +3,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 import hashlib
+import itertools
 import json
 import wave
 
@@ -40,7 +41,8 @@ def test_reindex_replaces_legacy_drum_analysis_without_duplicate_jobs(tmp_path, 
     track_id = repo.register_file(source, rights_id="reviewed", title="Numeric",
                                   artist="Synthetic", owner_id="owner", analysis=legacy)
     repo.enqueue_analysis_job("old-job", track_id, version="dsp-v1")
-    monkeypatch.setattr("sonaris.cli.uuid4", lambda: SimpleNamespace(hex="z-active"))
+    ids = itertools.count()
+    monkeypatch.setattr("sonaris.cli.uuid4", lambda: SimpleNamespace(hex=f"z-active-{next(ids)}"))
     assert repo.get_candidate(track_id) is None
     assert repo.get_track(track_id)["analysis_status"] == "not_run"
 
@@ -62,6 +64,23 @@ def test_reindex_replaces_legacy_drum_analysis_without_duplicate_jobs(tmp_path, 
     assert repo._execute("SELECT COUNT(*) FROM analyses WHERE track_id=?",
                          (track_id,)).fetchone()[0] == 2
     main(["--database-url", database_url, "reindex-catalogue"])
+    assert json.loads(capsys.readouterr().out)["pending_tracks"] == 0
+
+    for _ in range(2):
+        main(["--database-url", database_url, "reindex-catalogue", "--refresh-stems"])
+        assert json.loads(capsys.readouterr().out)["pending_tracks"] == 1
+    assert repo._execute(
+        "SELECT COUNT(*) FROM analysis_jobs WHERE track_id=? AND version=? AND status='queued'",
+        (track_id, ANALYSIS_VERSION),
+    ).fetchone()[0] == 1
+    ready_drums = AspectFeature("drums", "ready", (1.0, 0.0), {}, ANALYSIS_VERSION)
+    ready_analysis = replace(current.analysis, features={**current.analysis.features, "drums": ready_drums})
+    repo.save_analysis(track_id, ready_analysis)
+    main(["--database-url", database_url, "reindex-catalogue", "--refresh-stems"])
+    assert json.loads(capsys.readouterr().out)["pending_tracks"] == 0
+    repo.save_analysis(track_id, current.analysis)
+    repo.approve_rights(replace(rights, verified=False))
+    main(["--database-url", database_url, "reindex-catalogue", "--refresh-stems"])
     assert json.loads(capsys.readouterr().out)["pending_tracks"] == 0
 
 

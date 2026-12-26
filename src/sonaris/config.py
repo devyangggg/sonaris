@@ -15,11 +15,17 @@ class Settings:
     job_ttl_seconds: int = 3600
     max_upload_bytes: int = 100 * 1024 * 1024
     max_duration_seconds: int = 900
+    separator: str | None = None
+    demucs_device: str = "cpu"
 
     def __post_init__(self) -> None:
         for name in ("job_ttl_seconds", "max_upload_bytes", "max_duration_seconds"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if self.separator not in (None, "demucs"):
+            raise ValueError("SONARIS_SEPARATOR must be 'demucs' or unset")
+        if not self.demucs_device:
+            raise ValueError("SONARIS_DEMUCS_DEVICE must not be empty")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -37,4 +43,6 @@ class Settings:
             job_ttl_seconds=int(os.getenv("SONARIS_JOB_TTL_SECONDS", str(defaults.job_ttl_seconds))),
             max_upload_bytes=int(os.getenv("SONARIS_MAX_UPLOAD_BYTES", str(defaults.max_upload_bytes))),
             max_duration_seconds=int(os.getenv("SONARIS_MAX_DURATION_SECONDS", str(defaults.max_duration_seconds))),
+            separator=value("SEPARATOR", defaults.separator),
+            demucs_device=os.getenv("SONARIS_DEMUCS_DEVICE", defaults.demucs_device),
         )

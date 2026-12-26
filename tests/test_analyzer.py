@@ -76,7 +76,9 @@ def test_measured_stems_and_absence(tmp_path):
     drum_stem[1000::5512] = 0.8
 
     class Separator:
-        def separate(self, samples, sample_rate):
+        def separate(self, source_path, samples, sample_rate):
+            assert source_path in (path, tmp_path / "other_stem_mix.wav")
+            assert sample_rate == 22050
             return {"drums": drum_stem, "bass": np.zeros_like(samples)}
 
     analysis = Analyzer(separator=Separator()).analyze(path)
@@ -136,7 +138,7 @@ def test_drums_require_separated_stem(tmp_path, signal_kind):
         rank(analysis, [], SearchOptions(aspects=("drums",)))
 
     class MissingDrumsSeparator:
-        def separate(self, samples, sample_rate):
+        def separate(self, source_path, samples, sample_rate):
             return {"bass": samples}
 
     drums = Analyzer(separator=MissingDrumsSeparator()).analyze(path).features["drums"]

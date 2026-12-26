@@ -59,7 +59,7 @@ These are package responsibilities, not a mandate to create empty directories in
 
 ## Phase 4 — Stem and remaining aspect coverage
 
-**Build:** add a replaceable separator with temporary stems, artifact/absence checks and CPU fallback; implement drums, bass and vocals without claiming exact isolated instruments. Add melody, structure and authorized-lyrics representations, plus the remaining aspect-specific baselines and normalized comparable vectors. Keep instrumental/lyric-less tracks eligible on other aspects. Make extractor/version changes create new feature records; training scalers fit only on training data.
+**Build:** provide an optional replaceable Demucs separator with CPU support and temporary stems; check artifacts and absence without claiming exact isolated instruments. Add melody, structure and authorized-lyrics representations, plus the remaining aspect-specific baselines and normalized comparable vectors. Keep instrumental/lyric-less tracks eligible on other aspects. Make extractor/version changes create new feature records; training scalers fit only on training data.
 
 **Parallel work:** one agent owns separation and drums/bass/vocals; one owns melody/structure/tonality; one owns authorized lyric handling. Integration owner owns the aspect registry and shared vector persistence, and checks that all three slices use the same analyzer contract.
 

@@ -432,7 +432,7 @@ Keep interface clear and distinct from Spotify, Reels or Tinder. Prioritize the 
 | Dashboard | React + TypeScript + Vite; preserve the existing CSS, use TanStack Query for requests, cache invalidation and upload-job polling; no Redux or Next.js for this local single-page UI |
 | Dashboard delivery | Vite dev server with loopback FastAPI proxy; `dashboard/dist/` static build served at `/` by FastAPI after API routes; no separately deployed web server in V1 |
 | Backend | Python 3.11+, FastAPI + Pydantic + Uvicorn, managed by `uv`; separate Python worker uses durable database jobs rather than Celery |
-| Analysis | NumPy, SciPy and SoundFile DSP baseline; optional explicit local separator/encoder with independently reviewed weights. Train a rhythm/drum adapter only with eligible labels; PyTorch is optional if later models need it, not a claimed current dependency |
+| Analysis | NumPy, SciPy and SoundFile DSP baseline; optional explicitly enabled Demucs separator with pretrained weights and PyTorch dependencies, or an independently reviewed encoder. Train a rhythm/drum adapter only with eligible labels |
 | Private media | Private local object root with `catalog/` and short-lived `queries/` for the pilot; existing boto3/S3 adapter and MinIO are optional for a later cloud/integration decision |
 | Metadata / vectors | Local SQLite catalogue and exact whole-track scoring first; PostgreSQL + pgvector via psycopg 3 remains an optional scale/integration adapter. Versioned SQL migrations are required as schema evolves |
 | Tests | pytest + Ruff for Python; Vitest + React Testing Library for UI behavior; browser-level upload-to-top-five check after Vite build (Playwright when automated) |

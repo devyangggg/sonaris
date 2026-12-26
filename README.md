@@ -5,7 +5,7 @@ Local, rights-aware whole-song similarity search. Analyze an approved catalogue 
 ## What runs
 
 - Python 3.11+, `uv`, SQLite and a private local object root for the pilot; optional PostgreSQL + pgvector and S3-compatible storage (MinIO locally) use the same interfaces. The React + TypeScript/Vite dashboard is compiled to static files served by FastAPI; in development Vite proxies to the API. TanStack Query manages frontend requests and upload-job polling. A separate Python worker handles durable catalogue analysis and uploaded-reference jobs.
-- Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a pretrained music model or a calibrated probability of liking a track. Bass from the mix is a labeled proxy, not verified instrument presence. Drums and vocals require a locally supplied separator; without one, these aspects are unavailable, and drum-only/vocal-only searches return a clear unavailable-reference error rather than ranking piano transients. Lyrics require separately authorized text.
+- Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a calibrated probability of liking a track. Bass from the mix is a labeled proxy, not verified instrument presence. Drums and vocals require the optional Demucs separator; without it, these aspects are unavailable, and drum-only/vocal-only searches return a clear unavailable-reference error rather than ranking piano transients. Lyrics require separately authorized text.
 - For a search, only comparable available aspects contribute; their score is a weighted average and coverage reports the share of usable reference weight. A candidate with no comparable aspect is excluded. Results sort descending, with stable ID ties; fewer than five results are valid.
 
 No recordings, checkpoints, credentials or private rights evidence are included. The local acquisition CLI accepts only curator-reviewed direct HTTPS recordings; it does not discover or approve sources. Do not fetch protected recordings or add any media to Git. The application does not provision paid cloud infrastructure.
@@ -27,6 +27,19 @@ uv run uvicorn sonaris.api:app --host 127.0.0.1 --port 8000
 ```
 
 In another terminal, with **the same environment**, run `uv run python -m sonaris.worker`. Open <http://127.0.0.1:8000/> to use the built React dashboard. For frontend changes, run `npm run dev --prefix dashboard` and open <http://127.0.0.1:5173/> while FastAPI runs on port 8000; Vite proxies `/v1` and `/health` locally. The production-style `/` route serves only the compiled `dashboard/dist/`, so rebuild after UI changes. Both servers bind to loopback; do not expose them without authentication, abuse limits, upload isolation and a privacy review.
+
+### Optional Demucs separation
+
+The default worker does not install or run Demucs. To enable estimated drum and vocal stems, start the worker with the optional dependency and explicit configuration:
+
+```sh
+export SONARIS_SEPARATOR=demucs
+export SONARIS_DEMUCS_DEVICE=cpu
+export HF_HOME="$PWD/.sonaris/model-cache"
+uv run --extra separator python -m sonaris.worker
+```
+
+Use the same database and object root as the API and CLI. When enabled, Demucs downloads its official pretrained `adefossez/htdemucs` safetensors checkpoint on first use; allow network access and disk space for the model cache, optional PyTorch dependencies, audio and scratch data. CPU separation can take substantial time. The cache location above is inside the ignored local `.sonaris/` directory. If the package or model cannot be loaded, the configured worker fails at startup rather than silently disabling separation. Without `SONARIS_SEPARATOR=demucs`, the baseline continues to run without a model. The locked environment excludes Python 3.13+ on Intel macOS because Demucs requires a Torch version without wheels for that combination; use Python 3.11 or 3.12 there.
 
 ### Optional PostgreSQL + MinIO integration setup
 
@@ -84,7 +97,14 @@ uv run python -m sonaris.cli reindex-catalogue
 uv run python -m sonaris.worker --once  # repeat for each pending track, or run the worker continuously
 ```
 
-The command is safe to repeat; it does not duplicate queued analysis jobs. A newly uploaded reference analyzed with the current version cannot compare with stale catalogue vectors.
+The command is safe to repeat; it does not duplicate queued analysis jobs. A newly uploaded reference analyzed with the current version cannot compare with stale catalogue vectors. Tracks already analyzed at the current version without a separator need an explicit refresh after enabling Demucs:
+
+```sh
+uv run --extra separator python -m sonaris.cli reindex-catalogue --refresh-stems
+uv run --extra separator python -m sonaris.worker --once  # repeat for each queued track
+```
+
+This also queues eligible current-version tracks whose drums are `missing_input`. Run the Demucs-enabled worker to process those jobs; otherwise they will remain unavailable. Revoked tracks are not queued.
 
 ### Curator-approved local downloads
 

@@ -23,7 +23,9 @@ def main(argv=None):
     remove = commands.add_parser("delete-track")
     remove.add_argument("track_id")
     commands.add_parser("list-tracks")
-    commands.add_parser("reindex-catalogue", help="queue eligible tracks missing the active analysis version")
+    reindex = commands.add_parser("reindex-catalogue", help="queue eligible tracks missing the active analysis version")
+    reindex.add_argument("--refresh-stems", action="store_true",
+                         help="also reanalyze active-version tracks with missing drum input")
     args = parser.parse_args(argv)
     repo = CatalogRepository(args.database_url or Settings.from_env().database_url)
     repo.init_schema()
@@ -54,8 +56,13 @@ def main(argv=None):
     elif args.command == "list-tracks":
         print(json.dumps(repo.list_tracks(), indent=2))
     elif args.command == "reindex-catalogue":
-        pending = [track["track_id"] for track in repo.list_tracks()
-                   if repo.get_candidate(track["track_id"]) is None]
+        pending = []
+        for track in repo.list_tracks():
+            candidate = repo.get_candidate(track["track_id"])
+            drums = candidate.analysis.features.get("drums") if candidate is not None else None
+            if candidate is None or (args.refresh_stems and drums is not None
+                                     and drums.state == "missing_input"):
+                pending.append(track["track_id"])
         for track_id in pending:
             repo.enqueue_analysis_job(uuid4().hex, track_id, ANALYSIS_VERSION)
         print(json.dumps({"analysis_version": ANALYSIS_VERSION, "pending_tracks": len(pending)}))

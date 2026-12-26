@@ -66,6 +66,11 @@ def main() -> None:
         parser.error("--poll-seconds must be positive")
     logging.basicConfig(level=logging.INFO)
     settings = Settings.from_env()
+    separator = None
+    if settings.separator == "demucs":
+        from .demucs_separator import DemucsSeparator
+
+        separator = DemucsSeparator(device=settings.demucs_device)
     local_root = os.environ.get("SONARIS_LOCAL_OBJECT_ROOT")
     if local_root and settings.database_url.startswith("sqlite:///"):
         store = LocalObjectStore(Path(local_root))
@@ -75,7 +80,8 @@ def main() -> None:
                             secret_key=settings.s3_secret_key)
     repository = CatalogRepository(settings.database_url, object_store=store)
     repository.init_schema()
-    analyzer = Analyzer(max_duration_s=settings.max_duration_seconds, max_bytes=settings.max_upload_bytes)
+    analyzer = Analyzer(separator=separator, max_duration_s=settings.max_duration_seconds,
+                        max_bytes=settings.max_upload_bytes)
     worker_id = uuid4().hex
     next_reconcile = 0.0
     catalog_cursor = query_cursor = None

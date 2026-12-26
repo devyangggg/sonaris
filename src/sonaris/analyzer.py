@@ -26,5 +26,5 @@ class Analyzer:
             features.update({name: unavailable(name, "low_confidence", reason, audio.quality) for name in ASPECTS if name != "lyrics"})
         else:
             features.update(analyze_signal(audio.samples, audio.sample_rate, audio.quality))
-            features.update(stem_features(audio.samples, audio.sample_rate, self.separator, audio.quality, features))
+            features.update(stem_features(path, audio.samples, audio.sample_rate, self.separator, audio.quality, features))
         return Analysis(audio.sha256, audio.duration_s, ANALYSIS_VERSION, {name: features[name] for name in ASPECTS})

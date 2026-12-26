@@ -171,7 +171,7 @@ def create_app(repository=None, store=None, settings=None, *, local_only: bool =
         return {"aspects": ASPECTS, "query_modes": ["indexed", "upload"],
                 "analysis_version": ANALYSIS_VERSION, "max_results": 5,
                 "limitations": ["Whole-song similarity only", "No playback",
-                                "Drums and vocals require a configured separator; bass uses a mix proxy"]}
+                                "Drums and vocals require the optional configured Demucs separator; bass uses a mix proxy"]}
 
     @app.get("/v1/tracks")
     def tracks(query: str = "", limit: int = 50, cursor: int = 0):

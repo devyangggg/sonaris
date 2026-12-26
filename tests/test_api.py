@@ -12,7 +12,7 @@ from sonaris.analyzer import Analyzer
 from sonaris.api import create_app
 from sonaris.catalogue import CatalogRepository
 from sonaris.config import Settings
-from sonaris.domain import Permissions, RightsRecord
+from sonaris.domain import ANALYSIS_VERSION, Permissions, RightsRecord
 from sonaris.storage import LocalObjectStore
 from sonaris.query import expire_jobs
 from sonaris.worker import run_once
@@ -169,6 +169,14 @@ def test_pending_track_is_visible_and_can_be_analyzed(setup):
     assert run_once(repo, store, Analyzer(), "worker")
     assert client.get(f"/v1/tracks/{track_id}").json()["analysis_status"] == "ready"
     assert client.get(f"/v1/tracks/{track_id}/analysis").status_code == 200
+
+
+def test_capabilities_describe_optional_separator(setup):
+    _, _, _, client = setup
+    capabilities = client.get("/v1/capabilities").json()
+    assert capabilities["analysis_version"] == ANALYSIS_VERSION
+    assert any("optional configured Demucs separator" in item
+               for item in capabilities["limitations"])
 
 
 def test_unselected_weight_validation(setup):
