@@ -58,7 +58,11 @@ def expire_jobs(repository, store, now: float | None = None) -> int:
     for job in expired:
         if not repository.expire_job(job["job_id"], time.time() if now is None else now):
             continue
-        cleanup_job(repository, store, job)
+        try:
+            cleanup_job(repository, store, job)
+        except Exception:
+            log.warning("Expired job %s cleanup failed; will retry", job["job_id"])
+            continue
         repository.delete_job(job["job_id"])
         count += 1
     return count

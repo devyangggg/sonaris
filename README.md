@@ -119,4 +119,17 @@ uv run python -m sonaris.benchmark --database-url "$SONARIS_DATABASE_URL" \
 
 `benchmark` compares B0 (pooled DSP), B2 (selected whole-song aspects), and optionally B1 only if `--mix-vectors` supplies a licensed frozen encoder's vectors, model ID, version and license for **every** selected track. Without B1 inputs it reports B1 unavailable; without a validation-improving calibration artifact it keeps B2 unchanged. Calibrated scoring is an offline, opt-in comparison on the held-out test split, not an automatically deployed ranker. `--measured-latencies` may supply **observed** `queue` and `upload_analysis` second arrays; otherwise those stages are reported as not measured. Retrieval timing is measured by the benchmark itself. The optional B3 rhythm/drum trainer in `sonaris.training` remains separate and is not activated without legitimate training labels and validation evidence. No result here claims recommendation quality before a real held-out study.
 
+## Operational inventory and release limits
+
+After connecting to an **existing** catalogue database and its private object store, generate a report without downloading media:
+
+```sh
+uv run python -m sonaris.operations --database-url "$SONARIS_DATABASE_URL" \
+  --output /private/operations-report.json
+```
+
+In SQLite mode, use the same `SONARIS_LOCAL_OBJECT_ROOT` as the API and worker. The report counts currently eligible tracks by analysis readiness and separate training permission, and lists actual object counts and stored bytes under `catalog/` and `queries/`. To split source counts, add `--source-categories /private/source-categories.json` with curator-reviewed source IDs mapped to `open_licensed` or `contributed`; otherwise the source is `unknown`. To summarize **observed** queue, upload-analysis, upload-to-result, cached or retrieval durations, add `--latencies /private/observed-latencies.json`, an object mapping stage names to arrays of measured seconds. Without it, latency is `not_measured`. This inventory is not an atomic database/S3 snapshot, a transfer-cost estimate or a quality benchmark. Output files are created exclusively; store private source labels and reports outside Git.
+
+Before using a remote bucket: enforce private access and least-privilege credentials for only the needed object prefixes, enable server-side encryption, set a lifecycle expiry for `queries/`, review retention and transfer pricing in the chosen region, and keep credentials and rights evidence out of Git. These are operator responsibilities, **not** settings the local Compose file proves for cloud S3. Public deployment still needs authentication, abuse limits and privacy review. Measure p50/p95 and scratch/transfer usage with a separately permitted fixture before claiming release readiness.
+
 Run focused checks with `uv run pytest -q tests/test_manifest_export.py tests/test_benchmark.py tests/test_calibration.py tests/test_evaluation.py tests/test_training.py tests/test_retrieval.py tests/test_api.py`, `uv run ruff check src tests`, `npm test --prefix dashboard` and `npm run build --prefix dashboard`. UI component tests use mocked API responses; run a browser-level upload flow against the real API and worker before claiming end-to-end behavior. Tests use numeric, nonmusical local audio signals only. See [plan.md](plan.md) for milestones and [Music_Intelligence_Engine_Specification.md](Music_Intelligence_Engine_Specification.md) for behavior and permission details.

@@ -1,6 +1,6 @@
 """Private object storage adapters; no bucket is created or made public here."""
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 
 class ObjectStore:
@@ -26,6 +26,14 @@ class ObjectStore:
             args["ContinuationToken"] = cursor
         page = self.client.list_objects_v2(**args)
         return [(item["Key"], item["LastModified"].timestamp()) for item in page.get("Contents", [])], page.get("NextContinuationToken")
+
+    def list_object_sizes(self, prefix: str, *, limit: int, cursor: str | None = None):
+        """List object keys and their stored byte sizes without downloading objects."""
+        args = {"Bucket": self.bucket, "Prefix": prefix, "MaxKeys": limit}
+        if cursor:
+            args["ContinuationToken"] = cursor
+        page = self.client.list_objects_v2(**args)
+        return [(item["Key"], item["Size"]) for item in page.get("Contents", [])], page.get("NextContinuationToken")
 
 
 class LocalObjectStore:
@@ -67,3 +75,11 @@ class LocalObjectStore:
         selected = [(key, path) for key, path in entries if cursor is None or key > cursor][:limit + 1]
         next_cursor = selected[limit - 1][0] if len(selected) > limit else None
         return [(key, path.stat().st_mtime) for key, path in selected[:limit]], next_cursor
+
+    def list_object_sizes(self, prefix: str, *, limit: int, cursor: str | None = None):
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        entries = sorted((str(path.relative_to(self.root)), path) for path in self.root.rglob("*") if path.is_file() and str(path.relative_to(self.root)).startswith(prefix))
+        selected = [(key, path) for key, path in entries if cursor is None or key > cursor][:limit + 1]
+        next_cursor = selected[limit - 1][0] if len(selected) > limit else None
+        return [(key, path.stat().st_size) for key, path in selected[:limit]], next_cursor

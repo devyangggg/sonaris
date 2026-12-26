@@ -76,6 +76,37 @@ def test_stale_worker_cannot_delete_new_claims_media(tmp_path):
     assert repo.get_job("stale")["status"] == "processing"
 
 
+def test_expired_upload_delete_failure_is_retried_without_blocking_other_jobs(tmp_path):
+    class FailingStore(LocalObjectStore):
+        fail = True
+
+        def delete(self, key):
+            if key == "queries/a/audio" and self.fail:
+                raise OSError("object store unavailable")
+            super().delete(key)
+
+    store = FailingStore(tmp_path / "objects")
+    repo = CatalogRepository(f"sqlite:///{tmp_path / 'test.db'}", object_store=store)
+    repo.init_schema()
+    source = tmp_path / "input"
+    source.write_bytes(bytes(range(64)))
+    for name in ("a", "b"):
+        key = f"queries/{name}/audio"
+        store.upload(source, key)
+        repo.create_job(name, {"status": "queued", "audio_key": key,
+                               "options": {}, "expires_at": 1})
+
+    assert expire_jobs(repo, store, now=2) == 1
+    assert repo.get_job("a")["cleanup_pending"] is True
+    assert (store.root / "queries/a/audio").exists()
+    assert repo.get_job("b") is None
+    assert not (store.root / "queries/b/audio").exists()
+    store.fail = False
+    assert expire_jobs(repo, store, now=2) == 1
+    assert repo.get_job("a") is None
+    assert not (store.root / "queries/a/audio").exists()
+
+
 def test_expiry_preserves_active_worker_lease(tmp_path):
     store = LocalObjectStore(tmp_path / "objects")
     repo = CatalogRepository(f"sqlite:///{tmp_path / 'test.db'}", object_store=store)

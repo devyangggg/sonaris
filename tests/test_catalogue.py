@@ -2,6 +2,7 @@ from dataclasses import replace
 import hashlib
 import json
 import os
+import threading
 import time
 import wave
 
@@ -152,6 +153,82 @@ def test_storage_failure_does_not_publish_or_remove_track(setup_catalogue, monke
     with pytest.raises(OSError):
         repo.delete_track(track_id)
     assert repo.get_candidate(track_id) is not None
+
+
+def test_shared_original_survives_registration_outage_and_first_delete(setup_catalogue, monkeypatch, tmp_path):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    first = register(repo, path, analysis)
+    repo.approve_rights(replace(rights, rights_id="right-b"))
+
+    def unavailable(*args):
+        raise OSError("object store unavailable")
+
+    monkeypatch.setattr(store, "upload", unavailable)
+    second = register(repo, path, analysis, "right-b")
+    monkeypatch.setattr(store, "delete", unavailable)
+    repo.delete_track(first)
+    downloaded = tmp_path / "downloaded"
+    repo.download_track(second, downloaded)
+    assert downloaded.read_bytes() == path.read_bytes()
+    with pytest.raises(OSError):
+        repo.delete_track(second)
+    assert repo.get_candidate(second) is not None
+    repo.download_track(second, downloaded)
+    assert downloaded.read_bytes() == path.read_bytes()
+
+
+def test_failed_registration_does_not_delete_shared_original(setup_catalogue, monkeypatch, tmp_path):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    first = register(repo, path, analysis)
+    repo.approve_rights(replace(rights, rights_id="right-b"))
+
+    def fail_analysis(*args):
+        raise OSError("database write failed")
+
+    monkeypatch.setattr(repo, "_save_analysis", fail_analysis)
+    with pytest.raises(OSError, match="database write failed"):
+        register(repo, path, analysis, "right-b")
+    assert [track["track_id"] for track in repo.list_tracks()] == [first]
+    downloaded = tmp_path / "downloaded"
+    repo.download_track(first, downloaded)
+    assert downloaded.read_bytes() == path.read_bytes()
+
+
+def test_simultaneous_claims_across_connections(setup_catalogue):
+    repo, store, path, analysis, rights, url = setup_catalogue
+    repo.approve_rights(rights)
+    track = register(repo, path, analysis)
+    repo.enqueue_analysis_job("analysis", track)
+    repo.create_job("query", {"status": "queued", "expires_at": 1000})
+    other = CatalogRepository(url, object_store=store)
+
+    def race(method):
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def claim(connection, name):
+            try:
+                barrier.wait(timeout=5)
+                results.append(getattr(connection, method)(name, now=10))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=claim, args=(connection, name))
+                   for connection, name in ((repo, "first"), (other, "second"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert not any(thread.is_alive() for thread in threads)
+        assert not errors
+        assert len(results) == 2
+        assert sum(result is not None for result in results) == 1
+
+    race("claim_job")
+    race("claim_analysis_job")
 
 
 def test_enrollment_requires_approved_exact_hash(setup_catalogue):

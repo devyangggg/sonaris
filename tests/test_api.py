@@ -232,6 +232,84 @@ def test_running_job_progress_and_cancellation(setup):
     assert not list((store.root / "queries").rglob("audio"))
 
 
+def test_enrollment_storage_outage_preserves_existing_original(setup, monkeypatch):
+    root, repo, store, client = setup
+    analyzer = Analyzer()
+    existing = root / "existing.wav"
+    existing.write_bytes(audio_bytes(80))
+    repo.approve_rights(rights("existing", "owner"))
+    track = repo.register_file(existing, rights_id="existing", title="Existing", artist="Synthetic",
+                               owner_id="owner", analysis=analyzer.analyze(existing))
+    data = audio_bytes(81)
+    repo.approve_rights(rights("enrollment", "owner", hashlib.sha256(data).hexdigest()))
+    job = submit(client, data, {"requested": True, "approved_rights_record_id": "enrollment",
+                                "owner_id": "owner"}).json()["job_id"]
+    upload = store.upload
+
+    def unavailable(path, key):
+        if key.startswith("catalog/"):
+            raise OSError("object store unavailable")
+        upload(path, key)
+
+    monkeypatch.setattr(store, "upload", unavailable)
+    assert run_once(repo, store, analyzer, "worker")
+    result = client.get(f"/v1/search/jobs/{job}").json()
+    assert result["status"] == "completed"
+    assert result["enrollment"]["status"] == "failed"
+    assert [item["track_id"] for item in repo.list_tracks()] == [track]
+    downloaded = root / "downloaded"
+    repo.download_track(track, downloaded)
+    assert downloaded.read_bytes() == existing.read_bytes()
+    assert not list((store.root / "queries").rglob("audio"))
+
+
+def test_cancellation_after_enrollment_starts_cannot_undo_enrollment(setup, monkeypatch):
+    _, repo, store, client = setup
+    data = audio_bytes(82)
+    repo.approve_rights(rights("enrollment", "owner", hashlib.sha256(data).hexdigest()))
+    job = submit(client, data, {"requested": True, "approved_rights_record_id": "enrollment",
+                                "owner_id": "owner"}).json()["job_id"]
+    entered, release = threading.Event(), threading.Event()
+    begin = repo.begin_enrollment
+
+    def blocking_begin(*args, **kwargs):
+        accepted = begin(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return accepted
+
+    monkeypatch.setattr(repo, "begin_enrollment", blocking_begin)
+    worker = threading.Thread(target=run_once, args=(repo, store, Analyzer(), "worker"))
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert client.delete(f"/v1/search/jobs/{job}").status_code == 409
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive()
+    result = client.get(f"/v1/search/jobs/{job}").json()
+    assert result["enrollment"]["status"] == "enrolled"
+    assert client.delete(f"/v1/search/jobs/{job}").status_code == 409
+    assert repo.get_track(result["enrollment"]["track_id"]) is not None
+
+
+def test_worker_death_retries_expired_lease_to_completion(setup):
+    _, repo, store, client = setup
+    job_id = submit(client, audio_bytes(83)).json()["job_id"]
+    import time
+    now = time.time()
+    dead = repo.claim_job("dead-worker", now=now - 20, lease_seconds=10)
+    assert dead["job_id"] == job_id
+    assert run_once(repo, store, Analyzer(), "replacement")
+    result = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert result["status"] == "completed"
+    assert result["enrollment"]["status"] == "not_requested"
+    assert not list((store.root / "queries").rglob("audio"))
+    with pytest.raises(PermissionError):
+        repo.update_job(job_id, {"status": "failed"}, lease_token=dead["lease_token"])
+
+
 def test_approved_record_does_not_authorize_different_bytes(setup):
     _, repo, store, client = setup
     repo.approve_rights(rights("rights", "owner", hashlib.sha256(audio_bytes(45)).hexdigest()))
