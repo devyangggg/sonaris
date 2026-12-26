@@ -31,7 +31,7 @@ def _analysis(value):
     return Analysis(sha256=value["sha256"], duration_s=value["duration_s"], version=value["version"], features={
         k: AspectFeature(aspect=v["aspect"], state=v["state"], vector=tuple(v["vector"]) if v["vector"] is not None else None, descriptors=v["descriptors"], version=v["version"], quality=tuple(v.get("quality", ())))
         for k, v in value["features"].items()
-    })
+    }, recording_fingerprint=value.get("recording_fingerprint"))
 
 
 class CatalogRepository:
@@ -240,21 +240,34 @@ class CatalogRepository:
             if feature.vector is not None:
                 self._execute("INSERT INTO embeddings VALUES (?,?,?,?,?)", (track_id, analysis.version, aspect, feature.version, _json(feature.vector)))
 
-    def save_analysis(self, track_id: str, analysis: Analysis, *, job_id: str | None = None, lease_token: str | None = None):
+    def save_analysis(self, track_id: str, analysis: Analysis, *, job_id: str | None = None, lease_token: str | None = None, expected_analysis: Analysis | None = None):
         with self._transaction():
             if job_id is not None:
                 job = self._check_job_lease("analysis_jobs", job_id, lease_token)
                 if job["track_id"] != track_id:
                     raise PermissionError("analysis job belongs to a different track")
-            row = self._execute("SELECT rights_id FROM tracks WHERE track_id=?", (track_id,)).fetchone()
+            track_sql = "SELECT rights_id FROM tracks WHERE track_id=?"
+            if expected_analysis is not None and not self.sqlite:
+                track_sql += " FOR UPDATE"
+            row = self._execute(track_sql, (track_id,)).fetchone()
             if not row:
                 raise KeyError(track_id)
+            if expected_analysis is not None and not self.sqlite:
+                self._execute("SELECT rights_id FROM rights WHERE rights_id=? FOR UPDATE", (row["rights_id"],)).fetchone()
             rights = self._eligible(row["rights_id"])
             if not rights.permissions.lyrics_analysis and (feature := analysis.features.get("lyrics")) is not None and feature.vector is not None:
                 raise PermissionError("lyrics analysis is not permitted")
+            if expected_analysis is not None:
+                sql = "SELECT data FROM analyses WHERE track_id=? AND version=?"
+                if not self.sqlite:
+                    sql += " FOR UPDATE"
+                current = self._execute(sql, (track_id, analysis.version)).fetchone()
+                if current is None or _analysis(json.loads(current["data"])) != expected_analysis:
+                    return False
             self._save_analysis(track_id, analysis)
             if job_id is not None:
                 self._check_job_lease("analysis_jobs", job_id, lease_token)
+            return True
 
     def get_candidate(self, track_id: str) -> Candidate | None:
         with self._lock:

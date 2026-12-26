@@ -12,6 +12,7 @@ import math
 from typing import TYPE_CHECKING
 
 from sonaris.domain import ASPECTS, TOP_RESULTS, Analysis, Candidate, SearchHit, SearchOptions
+from sonaris.fingerprint import same_recording
 
 if TYPE_CHECKING:
     from sonaris.calibration import Calibrator
@@ -122,6 +123,8 @@ def rank(
         if candidate.track_id == exclude_track_id or candidate.sha256 in {reference.sha256, exclude_sha256}:
             continue
         if candidate.analysis.version != reference.version or not _matches(candidate, filters):
+            continue
+        if same_recording(reference.recording_fingerprint, candidate.analysis.recording_fingerprint):
             continue
         scores = {}
         for aspect, ref in active.items():

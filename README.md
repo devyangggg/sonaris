@@ -106,6 +106,14 @@ uv run --extra separator python -m sonaris.worker --once  # repeat for each queu
 
 This also queues eligible current-version tracks whose drums are `missing_input`. Run the Demucs-enabled worker to process those jobs; otherwise they will remain unavailable. Revoked tracks are not queued.
 
+Search excludes the reference recording itself, including strongly matching excerpts when fingerprints are available. Similar-sounding unrelated tracks can still appear; short or silent audio may not have a fingerprint. To add fingerprints to existing eligible analyses without rerunning Demucs, use the same database and object-store settings as the worker:
+
+```sh
+uv run python -m sonaris.cli backfill-fingerprints
+```
+
+The command skips revoked tracks and analyses that already have fingerprints, reports how many were updated, and can be repeated. Originals are decoded temporarily; no extra audio is retained.
+
 ### Curator-approved local downloads
 
 The optional **local administrator CLI** downloads only direct HTTPS URLs listed in a private, reviewed JSON array. It does not search websites, scrape a catalogue, decide whether a license applies or fetch anything when tests run. Approve a corresponding rights record with `sonaris.cli approve-rights` **before** listing an item. For each entry, the rights ID, owner, source ID, license identifier and evidence reference must exactly match the reviewed record; catalogue storage, analysis and recommendation visibility must be permitted. Training remains a separate flag. Example shape (replace every illustrative value with verified evidence and an authorized source; keep the manifest outside Git):

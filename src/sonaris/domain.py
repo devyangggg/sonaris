@@ -37,6 +37,7 @@ class Analysis:
     duration_s: float
     version: str
     features: dict[str, AspectFeature]
+    recording_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         if not isfinite(self.duration_s) or self.duration_s < 0:

@@ -86,6 +86,35 @@ def test_upload_rank_then_promote_and_purge(setup):
     assert "audio_key" not in job
 
 
+def test_excerpt_upload_excludes_full_recording_and_cleans_up(setup):
+    root, repo, store, client = setup
+    analyzer = Analyzer()
+    rng = np.random.default_rng(83)
+    original = (rng.normal(0, .1, 22050 * 7)).astype("float32")
+    track_ids = []
+    for index, samples in enumerate((original, rng.normal(0, .1, 22050 * 7))):
+        path = root / f"excerpt-test-{index}.wav"
+        sf.write(path, samples, 22050, subtype="PCM_16")
+        repo.approve_rights(rights(f"excerpt-rights-{index}", "owner"))
+        track_ids.append(repo.register_file(
+            path, rights_id=f"excerpt-rights-{index}", title="Numeric",
+            artist="Synthetic", owner_id="owner", analysis=analyzer.analyze(path),
+        ))
+    indexed = client.post("/v1/search", json={"track_id": track_ids[0], "aspects": ["overall"]})
+    assert indexed.status_code == 200
+    assert [hit["track_id"] for hit in indexed.json()["results"]] == [track_ids[1]]
+    excerpt = io.BytesIO()
+    sf.write(excerpt, original[20480:20480 + 22050 * 4], 22050, format="WAV", subtype="PCM_16")
+    response = submit(client, excerpt.getvalue())
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert run_once(repo, store, analyzer, "test-worker")
+    job = client.get(f"/v1/search/jobs/{job_id}").json()
+    assert job["status"] == "completed"
+    assert [hit["track_id"] for hit in job["results"]] == [track_ids[1]]
+    assert not list((store.root / "queries").rglob("audio"))
+
+
 def test_drum_only_rejects_unmeasured_reference_without_hiding_other_aspects(setup):
     root, repo, _, client = setup
     analyzer = Analyzer()

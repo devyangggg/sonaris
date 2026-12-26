@@ -7,6 +7,7 @@ from pathlib import Path
 from .audio import MAX_BYTES, decode
 from .domain import ANALYSIS_VERSION, ASPECTS, Analysis
 from .features import analyze_signal, lyrics_feature, unavailable
+from .fingerprint import fingerprint_samples
 from .separation import Separator, stem_features
 
 
@@ -27,4 +28,6 @@ class Analyzer:
         else:
             features.update(analyze_signal(audio.samples, audio.sample_rate, audio.quality))
             features.update(stem_features(path, audio.samples, audio.sample_rate, self.separator, audio.quality, features))
-        return Analysis(audio.sha256, audio.duration_s, ANALYSIS_VERSION, {name: features[name] for name in ASPECTS})
+        fingerprint = fingerprint_samples(audio.samples, audio.sample_rate)
+        return Analysis(audio.sha256, audio.duration_s, ANALYSIS_VERSION,
+                        {name: features[name] for name in ASPECTS}, fingerprint)

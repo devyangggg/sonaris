@@ -41,6 +41,15 @@ def test_repeat_analysis_and_fixed_finite_features(tmp_path):
         assert len(first.features[name].vector) == len(second.features[name].vector)
 
 
+def test_fingerprint_uses_decoded_audio_without_separator(tmp_path):
+    rng = np.random.default_rng(938)
+    samples = rng.normal(0, .1, 22050 * 5).astype("float32")
+    result = Analyzer().analyze(save(tmp_path / "fingerprint.wav", samples))
+    assert result.recording_fingerprint
+    assert Analyzer().analyze(save(tmp_path / "silence-fingerprint.wav", np.zeros(22050 * 5))).recording_fingerprint is None
+    assert Analyzer().analyze(save(tmp_path / "short-fingerprint.wav", samples[:22050])).recording_fingerprint is None
+
+
 def test_silence_short_and_lyrics(tmp_path):
     analyzer = Analyzer()
     silence = analyzer.analyze(save(tmp_path / "silence.wav", np.zeros(22050 * 3)), lyrics="Authorized words words")

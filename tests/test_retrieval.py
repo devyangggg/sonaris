@@ -24,6 +24,29 @@ def options(*aspects, weights=None, filters=None):
     return SearchOptions(aspects=aspects, weights=weights, filters=filters)
 
 
+def test_fingerprint_excludes_excerpt_but_not_similar_features():
+    from dataclasses import replace
+
+    import numpy as np
+
+    from sonaris.fingerprint import fingerprint_samples
+
+    rng = np.random.default_rng(734)
+    original = rng.normal(0, .1, 22050 * 8).astype("float32")
+    unrelated = rng.normal(0, .1, 22050 * 8).astype("float32")
+    full = fingerprint_samples(original, 22050)
+    excerpt = fingerprint_samples(original[20480:20480 + 22050 * 5], 22050)
+    other = fingerprint_samples(unrelated, 22050)
+    assert full and excerpt and other
+    ref = replace(analysis("query", rhythm=feature("rhythm")), recording_fingerprint=excerpt)
+    matching = candidate("same", {"rhythm": feature("rhythm")})
+    matching = replace(matching, analysis=replace(matching.analysis, recording_fingerprint=full))
+    similar = candidate("similar", {"rhythm": feature("rhythm")})
+    similar = replace(similar, analysis=replace(similar.analysis, recording_fingerprint=other))
+    missing = candidate("missing", {"rhythm": feature("rhythm")})
+    assert [hit.track_id for hit in rank(ref, [matching, similar, missing], options("rhythm"))] == ["missing", "similar"]
+
+
 def test_empty_one_five_and_six_plus():
     ref = analysis("ref", rhythm=feature("rhythm"))
     opts = options("rhythm")
