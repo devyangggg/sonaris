@@ -1,6 +1,7 @@
 import pytest
 
-from sonaris.domain import Analysis, AspectFeature, Candidate, Permissions, SearchOptions
+from sonaris.calibration import Calibrator
+from sonaris.domain import ANALYSIS_VERSION, ASPECTS, Analysis, AspectFeature, Candidate, Permissions, SearchOptions
 from sonaris.retrieval import rank
 
 
@@ -86,3 +87,34 @@ def test_lyrics_permission_is_independent():
     hit = rank(ref, [candidate("a", {"rhythm": feature("rhythm"), "lyrics": feature("lyrics")}, rights=rights)], options("rhythm", "lyrics"))[0]
     assert hit.aspects == {"rhythm": 1.0}
     assert hit.coverage == .5
+
+
+def test_validated_calibration_can_change_weighted_order_without_affecting_default():
+    reference = Analysis("query", 3.0, ANALYSIS_VERSION, {
+        "overall": feature("overall"), "rhythm": feature("rhythm"),
+    })
+    first = candidate("a", {"overall": feature("overall"), "rhythm": feature("rhythm", (-1, 0))})
+    second = candidate("b", {"overall": feature("overall", (0, 1)), "rhythm": feature("rhythm")})
+    first = Candidate(first.track_id, first.sha256, first.title, first.artist,
+                      Analysis(first.sha256, 3.0, ANALYSIS_VERSION, first.analysis.features), RIGHTS)
+    second = Candidate(second.track_id, second.sha256, second.title, second.artist,
+                       Analysis(second.sha256, 3.0, ANALYSIS_VERSION, second.analysis.features), RIGHTS)
+    entries = {aspect: {"active": False, "inactive_reason": "insufficient_train",
+                        "feature_version": None, "train": {"positive": 0, "negative": 0},
+                        "validation": {"positive": 0, "negative": 0}, "points": []}
+               for aspect in ASPECTS}
+    entries["rhythm"] = {"active": True, "inactive_reason": None, "feature_version": "v1",
+                         "train": {"positive": 2, "negative": 2},
+                         "validation": {"positive": 2, "negative": 2},
+                         "points": [[0.0, 0.0], [1.0, 0.2]]}
+    calibrator = Calibrator("sonaris-manifest-v1", "0" * 64, ANALYSIS_VERSION, entries)
+    selected = SearchOptions(aspects=("overall", "rhythm"))
+    assert [hit.track_id for hit in rank(reference, [first, second], selected)] == ["b", "a"]
+    calibrated = rank(reference, [first, second], selected, calibrator=calibrator)
+    assert [hit.track_id for hit in calibrated] == ["a", "b"]
+    assert calibrated[1].aspects["rhythm"] == pytest.approx(0.2)
+    stale_reference = Analysis(reference.sha256, 3.0, ANALYSIS_VERSION, {
+        **reference.features, "rhythm": feature("rhythm", version="older"),
+    })
+    with pytest.raises(ValueError, match="feature version"):
+        rank(stale_reference, [first, second], selected, calibrator=calibrator)

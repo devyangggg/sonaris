@@ -5,11 +5,16 @@ The score is the weighted mean over comparable components; coverage is their
 weight divided by the weight of available selected reference components.
 Neither value is a calibrated probability of liking a track.
 """
+from __future__ import annotations
 
 from collections.abc import Iterable
 import math
+from typing import TYPE_CHECKING
 
 from sonaris.domain import ASPECTS, TOP_RESULTS, Analysis, Candidate, SearchHit, SearchOptions
+
+if TYPE_CHECKING:
+    from sonaris.calibration import Calibrator
 
 
 def _usable(feature):
@@ -52,6 +57,7 @@ def rank(
     *,
     exclude_sha256: str | None = None,
     exclude_track_id: str | None = None,
+    calibrator: Calibrator | None = None,
 ) -> list[SearchHit]:
     """Return up to five distinct permitted candidates, scored exhaustively.
 
@@ -93,6 +99,13 @@ def rank(
     # Scale weights to avoid overflow without changing ratios.
     scale = max(weights[a] for a in active)
     total_weight = math.fsum(weights[a] / scale for a in active)
+    if calibrator is not None:
+        if calibrator.analysis_version != reference.version:
+            raise ValueError("calibrator analysis version differs from the reference")
+        for aspect, feature in active.items():
+            entry = calibrator.aspects[aspect]
+            if entry["active"] and entry["feature_version"] != feature.version:
+                raise ValueError(f"calibrator feature version differs for {aspect}")
     scored = []
     for candidate in candidates:
         rights = candidate.rights
@@ -117,7 +130,8 @@ def rank(
             rn = math.hypot(*rv)
             cn = math.hypot(*cv)
             cosine = math.fsum((x / rn) * (y / cn) for x, y in zip(rv, cv))
-            scores[aspect] = (max(-1.0, min(1.0, cosine)) + 1.0) / 2.0
+            raw_score = (max(-1.0, min(1.0, cosine)) + 1.0) / 2.0
+            scores[aspect] = calibrator.score(aspect, raw_score) if calibrator else raw_score
         if not scores:
             continue
         candidate_scale = max(weights[a] for a in scores)

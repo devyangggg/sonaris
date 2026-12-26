@@ -97,6 +97,8 @@ These are package responsibilities, not a mandate to create empty directories in
 
 **Gate:** reproduce a report from fixed configs/seeds and permitted data, without artist/recording leakage. Show honest per-aspect sample counts and failure cases; do not infer broad quality from a tiny set. Only separately training-permitted catalogue tracks, including eligible contributions, enter training; transient uploads do not. If B3 underperforms, B2 remains active.
 
+**Current implementation status:** the manifest exporter, baseline benchmark and validation-gated calibration are implemented. The Phase 8 evidence gate still requires a permitted corpus, curator-reviewed recording/artist identities, independent judgments and (for B1) a licensed frozen mix encoder; none are bundled or claimed as measured quality. B3 remains inactive without separately eligible labels and a supported validation comparison.
+
 ## Phase 9 — Reliability, storage cost and portfolio handoff
 
 **Build:** exercise migrations from empty, concurrent job claims, idempotence, contribution promotion/rollback, deletion dependencies, S3 outage and cleanup after process death. Benchmark S3 storage/transfer, peak scratch, separator throughput and cached versus upload-to-result p50/p95. Review S3 least privilege, encryption, lifecycle expiry, secret handling, limits and retention. Document reproducible setup, counts split by open-licensed versus contributed assets and by searchable versus training-eligible permissions, model/checkpoint cards, measured results and screenshots; keep restricted media and credentials out of the repository.

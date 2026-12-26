@@ -97,4 +97,26 @@ The worker analyzes registered tracks and indexes compatible whole-song features
 - `GET /v1/tracks`, `GET /v1/tracks/{id}/analysis`, `POST /v1/feedback`, `GET`/`DELETE /v1/profiles/{id}` support the local dashboard.
 - `python -m sonaris.evaluation --help` evaluates a frozen manifest and explicitly supplied judgments/rankings; `python -m sonaris.training --help` trains the optional rhythm/drum projection from separately training-permitted, explicitly labeled triplets and reports when no eligible labels exist. No quality or training benchmark is claimed without real permitted data.
 
-Run focused checks with `uv run pytest tests/test_domain.py tests/test_catalogue.py tests/test_analyzer.py tests/test_retrieval.py tests/test_query.py tests/test_api.py tests/test_evaluation.py tests/test_training.py`, `uv run ruff check src tests`, `npm test --prefix dashboard` and `npm run build --prefix dashboard`. UI component tests use mocked API responses; run a browser-level upload flow against the real API and worker before claiming end-to-end behavior. Tests use numeric, nonmusical local audio signals only. See [plan.md](plan.md) for milestones and [Music_Intelligence_Engine_Specification.md](Music_Intelligence_Engine_Specification.md) for behavior and permission details.
+## Offline evidence and calibration
+
+A quality report needs **real permitted recordings and independently judged matches**; generated numeric test signals only prove that the software runs. The current catalogue cannot infer stable recording-family or artist identities. Supply reviewed IDs for each approved, analyzed track in a local JSON file such as `{"track-id": {"recording_id": "recording-family-id", "artist_id": "artist-id"}}`. Keep private identity evidence and judgments outside Git. Freeze a manifest once; the CLI never overwrites an existing file:
+
+```sh
+uv run python -m sonaris.manifest_export --database-url "$SONARIS_DATABASE_URL" \
+  --identities /private/identities.json --seed 42 --output /private/manifest.json
+```
+
+The manifest groups related recordings/artists into train, validation and held-out test sets. Tracks assigned to training need the separate verified `model_training` permission; search eligibility alone is insufficient. Review the resulting split counts before judging quality. Label query/candidate pairs **within one split** in JSON arrays, for example `{"query_id": "track-id", "candidate_id": "other-id", "aspect": "drums", "relevance": 1}`. Use separately collected train/validation labels for optional calibration; keep test labels untouched until the final report.
+
+```sh
+uv run python -m sonaris.calibration /private/manifest.json \
+  /private/train-validation-judgments.json /private/calibration.json \
+  --database-url "$SONARIS_DATABASE_URL"
+uv run python -m sonaris.benchmark --database-url "$SONARIS_DATABASE_URL" \
+  --manifest /private/manifest.json --judgments /private/test-judgments.json \
+  --calibration /private/calibration.json --output /private/report.json
+```
+
+`benchmark` compares B0 (pooled DSP), B2 (selected whole-song aspects), and optionally B1 only if `--mix-vectors` supplies a licensed frozen encoder's vectors, model ID, version and license for **every** selected track. Without B1 inputs it reports B1 unavailable; without a validation-improving calibration artifact it keeps B2 unchanged. Calibrated scoring is an offline, opt-in comparison on the held-out test split, not an automatically deployed ranker. `--measured-latencies` may supply **observed** `queue` and `upload_analysis` second arrays; otherwise those stages are reported as not measured. Retrieval timing is measured by the benchmark itself. The optional B3 rhythm/drum trainer in `sonaris.training` remains separate and is not activated without legitimate training labels and validation evidence. No result here claims recommendation quality before a real held-out study.
+
+Run focused checks with `uv run pytest -q tests/test_manifest_export.py tests/test_benchmark.py tests/test_calibration.py tests/test_evaluation.py tests/test_training.py tests/test_retrieval.py tests/test_api.py`, `uv run ruff check src tests`, `npm test --prefix dashboard` and `npm run build --prefix dashboard`. UI component tests use mocked API responses; run a browser-level upload flow against the real API and worker before claiming end-to-end behavior. Tests use numeric, nonmusical local audio signals only. See [plan.md](plan.md) for milestones and [Music_Intelligence_Engine_Specification.md](Music_Intelligence_Engine_Specification.md) for behavior and permission details.
