@@ -5,7 +5,7 @@
 **Date:** 24 December 2026  
 **Project type:** Noncommercial, solo ML engineering portfolio project  
 **Delivery target:** Milestone-based; no deadline unless one is set later  
-**Status:** Initial approved direction; implementation has not begun
+**Status:** Local dashboard and search engine implemented; local-first acquisition CLI implemented, real dataset/evidence pending
 
 > Build a music discovery engine that understands *why* a listener enjoys a song and finds music with the same specific characteristics, even across unrelated genres and artists.
 
@@ -15,7 +15,7 @@ This is a living specification. It describes the target design, V1 scope, implem
 
 ## 1. Executive summary
 
-The project will pre-analyze a private S3 catalogue of verified open-licensed music and eligible user-contributed recordings. A listener uploads a song they like as a query; the engine analyzes that whole song on demand and returns the five highest-scoring distinct catalogue tracks ranked by selected aspects: drums, rhythm, bass, vocals, melody, harmony, production, lyrics, structure, overall sonic character or a combination. An upload may also become a catalogue asset if the uploader explicitly requests enrollment and its storage, analysis and display permissions are verified; model training requires separate verified permission. Otherwise query media remains temporary and is deleted. Results show measured evidence, the score and which aspects were comparable.
+The project pre-analyzes a private local catalogue of verified open-licensed music and eligible user-contributed recordings; private S3 remains an optional later storage adapter. A listener uploads a song they like as a query; the engine analyzes that whole song on demand and returns the five highest-scoring distinct catalogue tracks ranked by selected aspects: drums, rhythm, bass, vocals, melody, harmony, production, lyrics, structure, overall sonic character or a combination. An upload may also become a catalogue asset if the uploader explicitly requests enrollment and its storage, analysis and display permissions are verified; model training requires separate verified permission. Otherwise query media remains temporary and is deleted. Results show measured evidence, the score and which aspects were comparable.
 
 The technical focus is music information retrieval (MIR), audio signal processing, representation learning, conditional metric learning, recommender systems and scalable backend design. This is **not a business, startup, research-paper or music-streaming project**. It is intended to be a polished, reproducible and substantial engineering portfolio project with production-quality practices. No commercialization, paid features, enterprise integration, investor material or publication plan is in scope.
 
@@ -61,7 +61,7 @@ The problem is therefore conditional similarity: two tracks can be highly simila
 
 ### V1 must have
 
-- Rights-verified catalogue of open-licensed and eligible user-contributed recordings with per-recording provenance/permissions; private S3 originals, optional authorized lyrics and batch ingestion from approved files.
+- Rights-verified catalogue of open-licensed and eligible user-contributed recordings with per-recording provenance/permissions; private local originals, optional authorized lyrics and batch ingestion from approved files. Approved-source downloads require the local-only curator-reviewed CLI; no source discovery or real recording corpus is bundled.
 - Reliable catalogue preprocessing and whole-song analysis; extraction jobs are cached and restartable. Keep decoded audio and estimated stems temporary rather than storing another permanent media collection.
 - Independent representation of all ten musical dimensions specified in §5. Baselines may be heuristic, pretrained or learned. A dimension can be unavailable per track, but the system must support it and explicitly report missing or low-confidence analysis.
 - Full-mix and estimated instrument-stem representations.
@@ -81,17 +81,17 @@ Section/interval matching, final swipe/reels UI, mobile clients, authenticated p
 
 ### Definition of done
 
-A fresh checkout can start the database and API, register verified open-licensed fixtures in private S3, run catalogue analyses, upload a reference song, track its on-demand analysis job, search whole tracks with different attributes, return the top five by score, persist feedback and show results in the dashboard. An upload without verified enrollment rights is deleted after processing, including failed or expired jobs; an eligible opted-in recording becomes a private catalogue asset with separate training permission. A documented benchmark shows retrieval behavior, failures, upload-to-result latency and model comparison. Rights and model licenses are recorded. The demo does not need perfect results or every song in existence; it must not claim production readiness or state-of-the-art quality without evidence.
+A fresh checkout can start the local database and API, register verified open-licensed fixtures in private local storage, run catalogue analyses, upload a reference song, track its on-demand analysis job, search whole tracks with different attributes, return the top five by score, persist feedback and show results in the dashboard. An upload without verified enrollment rights is deleted after processing, including failed or expired jobs; an eligible opted-in recording becomes a private catalogue asset with separate training permission. A documented benchmark shows retrieval behavior, failures, upload-to-result latency and model comparison only after real permitted data and judgments are available. Rights and model licenses are recorded. The demo does not need perfect results or every song in existence; it must not claim production readiness or state-of-the-art quality without evidence.
 
 ## 4. Architecture overview
 
 ```mermaid
 flowchart TD
-  A[Verified open-licensed and eligible contributed recordings + manifest] --> B[Private S3 catalogue originals]
+  A[Verified open-licensed and eligible contributed recordings + manifest] --> B[Private local catalogue originals]
   B --> C[Batch worker: one track at a time]
   C --> D[Decode, mix DSP, optional stem estimates]
   D --> E[Whole-song aspect features + encoder vectors]
-  E --> F[PostgreSQL + pgvector catalogue]
+  E --> F[SQLite catalogue for local pilot]
   E --> G[Remove temporary decoded audio and stems]
   H[User uploads a liked song + aspects] --> I[Short-lived private query staging]
   I --> J[On-demand worker: same active extractors]
@@ -111,13 +111,13 @@ flowchart TD
 
 ### 4.1 Offline analysis versus online retrieval
 
-**Catalogue preparation:** verify per-asset license/provenance, register originals in private S3, decode one track at a time, extract and pool whole-song features, optionally separate stems, index vectors and delete temporary audio/stems. Analyze again only for a changed extraction version; batch GPU work if necessary.
+**Catalogue preparation:** verify per-asset license/provenance, register originals in private local storage, decode one track at a time, extract and pool whole-song features, optionally separate stems, index vectors and delete temporary audio/stems. Analyze again only for a changed extraction version; batch GPU work if necessary. The local downloader consumes curator-approved direct URLs only and uses the same registration path.
 
-**Query time:** accept a bounded uploaded reference file and aspect selection; stage it privately, run the same active whole-song extractors on this one reference, compare with pre-indexed catalogue vectors, score and return up to five results. Score against the existing eligible catalogue before any enrollment so the query cannot recommend itself. If the uploader requested catalogue enrollment and the corresponding recording rights are verified, register/copy the original into the private catalogue, deduplicate by asset hash while retaining the separate source/rights record, and persist compatible features; training requires its own permission flag. Without that gate, delete staged media and query vectors. Remove scratch/stems on every path; expire abandoned jobs and unapproved uploads with a cleanup process and object lifecycle rule. Do not repeat full-catalogue analysis per query.
+**Query time:** accept a bounded uploaded reference file and aspect selection; stage it privately, run the same active whole-song extractors on this one reference, compare with pre-indexed catalogue vectors, score and return up to five results. Score against the existing eligible catalogue before any enrollment so the query cannot recommend itself. If the uploader requested catalogue enrollment and the corresponding recording rights are verified, register/copy the original into the private catalogue, deduplicate by asset hash while retaining the separate source/rights record, and persist compatible features; training requires its own permission flag. Without that gate, delete staged media and query vectors. Remove scratch/stems on every path; expire abandoned jobs and unapproved uploads with cleanup and orphan reconciliation (plus a lifecycle rule if S3 is later adopted). Do not repeat full-catalogue analysis per query.
 
 ### 4.2 Boundaries and service layout
 
-Start as a modular Python application with a FastAPI process, a separate analysis worker/CLI, private S3 bucket and PostgreSQL + pgvector. Store verified open-licensed and eligible contributed originals under a private `catalog/` prefix; stage query uploads under a separate short-lived `queries/` prefix when the API and worker do not share temporary storage. A verified, opted-in upload can be promoted from staging into the catalogue after the query is scored; all other uploads expire. Use bounded local scratch for decoding/separation; never persist full decoded audio or stems as a second catalogue. Store catalogue metadata/embeddings and job state in PostgreSQL, and versioned checkpoints in private artifact storage. The worker consumes durable job records or explicitly runs a batch; no need for Kafka, Kubernetes, Celery or microservices in V1. Limit object permissions, encrypt private media and configure cleanup/expiry for staged uploads.
+Start as a modular Python application with a FastAPI process, a separate analysis worker/CLI, a private local object root and SQLite. Store verified open-licensed and eligible contributed originals under `catalog/`; stage query uploads under a separate short-lived `queries/` prefix shared by the API and worker. A verified, opted-in upload can be promoted from staging into the catalogue after the query is scored; all other uploads expire. Use bounded local scratch for decoding/separation; never persist full decoded audio or stems as a second catalogue. Store catalogue metadata/embeddings and job state in SQLite and versioned checkpoints privately. PostgreSQL + pgvector and private S3 are optional compatible adapters for future scale, not required for the local pilot. The worker consumes durable job records or explicitly runs a batch; no need for Kafka, Kubernetes, Celery or microservices in V1. Limit local filesystem access and configure cleanup/expiry for staged uploads.
 
 The domain interfaces must not depend on a particular external music service. A future dashboard or mobile client should require no change to extraction models. Keep raw stems off the public API; derived features and analysis status are generally sufficient.
 
@@ -167,7 +167,7 @@ This design supports tempo-relative matching without discarding the difference b
 
 ### 6.1 Initial catalogue
 
-The persistent catalogue contains verified open-licensed recordings from approved local or connected sources and user-contributed recordings eligible for catalogue storage and analysis. Record permissions per item and purpose: private storage/indexing, recommendation visibility, model training, lyric analysis and any public demonstration are separate. Possessing or uploading a song does not itself establish those rights. Query inference is available without catalogue enrollment; only an explicit opt-in backed by verified rights promotes its original and compatible features into private S3/PostgreSQL. Without those permissions, purge the upload after its result. Do not use unauthorized scraped commercial catalogues, extract audio from streaming services, bypass DRM or assume a downloadable archive grants training rights. Noncommercial intent does not override provider terms or copyright restrictions.
+The persistent catalogue contains verified open-licensed recordings from approved local or connected sources and user-contributed recordings eligible for catalogue storage and analysis. Record permissions per item and purpose: private storage/indexing, recommendation visibility, model training, lyric analysis and any public demonstration are separate. Possessing or uploading a song does not itself establish those rights. Query inference is available without catalogue enrollment; only an explicit opt-in backed by verified rights promotes its original and compatible features into the private local catalogue. Without those permissions, purge the upload after its result. Do not use unauthorized scraped commercial catalogues, extract audio from streaming services, bypass DRM or assume a downloadable archive grants training rights. Noncommercial intent does not override provider terms or copyright restrictions.
 
 | Source | Candidate purpose | Constraint / decision |
 |---|---|---|
@@ -219,7 +219,7 @@ Suggested CSV or JSONL schema; extend as needed:
 }
 ```
 
-Permission flags are **verified records**, not a legal determination made by the code; default unknown to denied. The open-licensed example above is for initial catalogue assets; contributed uploads need a distinct rights record that explicitly covers private storage, analysis and recommendation visibility before promotion. Training, lyrics and public demonstration remain independent flags. Keep recording and composition rights separate from text/lyrics rights where applicable. A source URL is provenance, not an instruction to fetch protected music. Track source/license registrations separately from content hashes so duplicates do not erase distinct permissions or metadata. Do not include private permission records, raw audio, isolated stems, lyrics or unrestricted data copies in Git. Check rights for released embeddings/checkpoints and the public dashboard. Deletion removes a corresponding S3 original only when no other registration depends on it, plus derived records, indexes and tied feedback; assess affected trained models before publication. Unenrolled query uploads are deleted independently of catalogue records.
+Permission flags are **verified records**, not a legal determination made by the code; default unknown to denied. The open-licensed example above is for initial catalogue assets; contributed uploads need a distinct rights record that explicitly covers private storage, analysis and recommendation visibility before promotion. Training, lyrics and public demonstration remain independent flags. Keep recording and composition rights separate from text/lyrics rights where applicable. A source URL is provenance, not an instruction to fetch protected music. Track source/license registrations separately from content hashes so duplicates do not erase distinct permissions or metadata. Do not include private permission records, raw audio, isolated stems, lyrics or unrestricted data copies in Git. Check rights for released embeddings/checkpoints and the public dashboard. Deletion removes a corresponding private original only when no other registration depends on it, plus derived records, indexes and tied feedback; assess affected trained models before publication. Unenrolled query uploads are deleted independently of catalogue records.
 
 ### 6.4 Lyrics availability
 
@@ -229,9 +229,9 @@ Use authorized lyric text associated with verified catalogue assets, or transcri
 
 ### 7.1 File and track registration
 
-1. Validate each catalogue manifest entry, recorded license and permitted operation before accepting its approved S3 object. Probe supported formats (e.g. WAV, FLAC, MP3); reject corrupt, unreadable and excessively large inputs with structured errors.
+1. Validate each catalogue manifest entry, recorded license and permitted operation before accepting its approved private local object. Probe currently supported WAV, FLAC and OGG; reject corrupt, unreadable and excessively large inputs with structured errors. MP3/MP4 are unsupported until the decoder contract changes.
 2. Hash bytes for immutable asset identity; keep each source/license registration and metadata separate even when bytes match. Record duration, sample rate, channels and format.
-3. Fetch one object into bounded temporary scratch and decode to float PCM without changing the S3 original. Use model-specific sample rates/channels, preserve stereo for production descriptors when useful and flag silence/clipping/too-short inputs.
+3. Read one private object into bounded temporary scratch and decode to float PCM without changing the stored original. Use model-specific sample rates/channels, preserve stereo for production descriptors when useful and flag silence/clipping/too-short inputs.
 4. Run mix-level DSP and optional estimated source separation; compute whole-song per-stem features. Internal encoder windows are pooled into whole-track vectors, not indexed or returned as matched sections.
 5. Analyze optional authorized text. Persist catalogue features with quality/status/version metadata and index finite compatible vectors.
 6. Finalize analysis record, count coverage and elapsed time, expose job status, and remove temporary audio/stems on completion or failure.
@@ -330,11 +330,11 @@ Generate explanations from top active matching aspects and actual whole-song des
 
 ## 10. Storage model and versioning
 
-Use private S3 for catalogue originals (and short-lived query staging where required), PostgreSQL + pgvector for catalogue metadata and embeddings, and bounded temporary local scratch for decoding and stems. Migrations through Alembic or equivalent. Store high-dimensional arrays with separate dimensions by encoder/aspect rather than assuming incompatible vectors can share one index. Restrict bucket access, configure object encryption and lifecycle cleanup; do not put credentials or audio in Git.
+Use a private local object root for catalogue originals and short-lived query staging, SQLite for local catalogue metadata and embeddings, and bounded temporary local scratch for decoding and stems. Keep the PostgreSQL + pgvector and private S3 adapters compatible for later scale; versioned migrations are still required as schemas evolve. Store high-dimensional arrays with separate dimensions by encoder/aspect rather than assuming incompatible vectors can share one index. Restrict filesystem access and clean up abandoned query objects; if cloud storage is later approved, require bucket access controls, encryption and lifecycle expiry. Do not put credentials or audio in Git.
 
 | Entity | Main fields / constraints |
 |---|---|
-| `assets` | Content hash unique, private S3 bucket/key, bytes, format and duration; no rights inferred from hash |
+| `assets` | Content hash unique, private object key, bytes, format and duration; no rights inferred from hash |
 | `tracks` | `track_id` PK, asset_id FK, stable recording metadata, availability and timestamps |
 | `sources` | `source_id`, source URL/license evidence, verified permitted operations, attribution and review date; linked to asset/track without collapsing distinct rights records |
 | `analysis_jobs` | `job_id`, track_id, stage/status, progress, attempt, error code/message, extraction_version, timestamps; unique track + extraction version for idempotence |
@@ -418,7 +418,7 @@ A score of 0.81 here is consistent with the illustrative weighted average (0.81 
 
 Use a React + TypeScript dashboard built with Vite. TanStack Query handles API server state and job polling; the UI has no duplicate analysis or ranking logic. In development Vite proxies `/v1` and `/health` to loopback FastAPI; the production Vite build is served by the same FastAPI origin. Four sections:
 
-1. **Catalogue / ingestion:** approved S3 tracks, license state, batch analysis progress, retryable errors and feature coverage.
+1. **Catalogue / ingestion:** approved local tracks, license state, batch analysis progress, retryable errors and feature coverage.
 2. **Track explorer:** measured whole-song BPM/energy/chroma descriptors and available stem/lyric dimensions; no required playback of protected music.
 3. **Upload and search:** reference upload, selected aspects, optional weights/filters, job progress and a fixed top-five result list with per-aspect scores, coverage and availability warnings. An optional catalogue-enrollment control is available only with approved rights; show its separate status and whether training is permitted. Otherwise purge the upload. Any listening access must be expressly permitted; otherwise show metadata and analysis only.
 4. **Feedback and evaluation:** like/dislike/aspect match on catalogue results and profile state. Show evaluation reports, B0–B3 comparisons and latency only when actual measured data and an API route exist; otherwise keep offline evaluation in the CLI, not a fabricated dashboard panel.
@@ -433,8 +433,8 @@ Keep interface clear and distinct from Spotify, Reels or Tinder. Prioritize the 
 | Dashboard delivery | Vite dev server with loopback FastAPI proxy; `dashboard/dist/` static build served at `/` by FastAPI after API routes; no separately deployed web server in V1 |
 | Backend | Python 3.11+, FastAPI + Pydantic + Uvicorn, managed by `uv`; separate Python worker uses durable database jobs rather than Celery |
 | Analysis | NumPy, SciPy and SoundFile DSP baseline; optional explicit local separator/encoder with independently reviewed weights. Train a rhythm/drum adapter only with eligible labels; PyTorch is optional if later models need it, not a claimed current dependency |
-| Private media | boto3 with a private S3 bucket for catalogue originals and short-lived `queries/`; MinIO for local Docker testing, local object adapter only for isolated development/tests |
-| Metadata / vectors | PostgreSQL + pgvector with psycopg 3; exact whole-track scoring first. Versioned SQL migrations are required as schema evolves; SQLite is an isolated development/test adapter, not a substitute for PostgreSQL validation |
+| Private media | Private local object root with `catalog/` and short-lived `queries/` for the pilot; existing boto3/S3 adapter and MinIO are optional for a later cloud/integration decision |
+| Metadata / vectors | Local SQLite catalogue and exact whole-track scoring first; PostgreSQL + pgvector via psycopg 3 remains an optional scale/integration adapter. Versioned SQL migrations are required as schema evolves |
 | Tests | pytest + Ruff for Python; Vitest + React Testing Library for UI behavior; browser-level upload-to-top-five check after Vite build (Playwright when automated) |
 | Packaging | Python `pyproject.toml` + `uv.lock`; dashboard `package.json` + `package-lock.json`; Docker Compose for local database/object store |
 | Version control | Git; no protected media, model weights, private rights evidence, secrets, `node_modules/` or compiled dashboard output in the repository |
@@ -462,12 +462,12 @@ music-intelligence-engine/
 ├── migrations/
 ├── src/music_engine/
 │   ├── domain/                   # schemas, types, feature registry
-│   ├── ingestion/                # verified catalogue manifest, S3 registration, decode/hash
+│   ├── ingestion/                # verified catalogue manifest, local registration, decode/hash
 │   ├── audio/                    # whole-song preprocessing, internal pooling, quality
 │   ├── separation/              # cached stem model interface
 │   ├── features/                # mix, rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure
 │   ├── encoders/                # model wrappers and normalization
-│   ├── storage/                 # S3, DB, feature store, vector index, job repository
+│   ├── storage/                 # local objects, optional S3, DB, features and jobs
 │   ├── retrieval/               # candidate generation, scorers, rerank, explanations
 │   ├── personalization/         # feedback, profile updates
 │   ├── training/                # pairs/triplets, dataset split, adapter, checkpoints
@@ -547,9 +547,9 @@ A confusion/failure breakdown is more informative than one score. Report rhythm-
 
 The MacBook Air M4 is suitable for coding, database, small DSP jobs, baseline fitting and evaluation; actual model acceleration, memory compatibility and throughput must be tested. CPU fallback is essential. Source separation and larger audio encoders may be GPU-bound. Do a 10–20 track benchmark before paying for compute. Use cloud GPU only when needed and justified; no cost commitments or paid datasets are assumed. Avoid downloading huge collections blindly, and avoid multiple GPU processes on limited memory.
 
-Illustrative storage calculation (not measured): for N catalogue tracks, A whole-song embedding spaces, D dimensions and B bytes per element, raw vector payload is `N * A * D * B`. At 1,000 × 10 × 256 × 4 bytes = 10.24 MB (decimal), excluding PostgreSQL/index overhead, descriptors and model checkpoints. A three-minute stereo 44.1 kHz/16-bit WAV is ~31.75 MB; 1,000 such originals are ~31.75 GB in private S3, while compressed originals vary with format/bitrate. Four persistent WAV stems would add ~127 GB, so keep decoded media/stems temporary. A hypothetical 30 s of accelerator processing per song gives ~8.3 GPU-hours for 1,000 tracks; measure actual throughput and S3 storage, transfer/retrieval and compute costs per stage. Upload-to-result latency includes a fresh single-song analysis, not only vector scoring.
+Illustrative storage calculation (not measured): for N catalogue tracks, A whole-song embedding spaces, D dimensions and B bytes per element, raw vector payload is `N * A * D * B`. At 1,000 × 10 × 256 × 4 bytes = 10.24 MB (decimal), excluding database/index overhead, descriptors and model checkpoints. A three-minute stereo 44.1 kHz/16-bit WAV is ~31.75 MB; 1,000 such originals are ~31.75 GB, too large for this local pilot, while compressed originals vary with format/bitrate. The 5 GB-free-space pilot defaults to a 2 GiB persistent-audio cap and 2 GiB free headroom; measure the actual free space and scratch needs. Four persistent WAV stems would add ~127 GB, so keep decoded media/stems temporary. A hypothetical 30 s of accelerator processing per song gives ~8.3 GPU-hours for 1,000 tracks; measure actual throughput and local storage/scratch before considering cloud storage, transfer/retrieval or compute costs. Upload-to-result latency includes a fresh single-song analysis, not only vector scoring.
 
-Use local or private-object caching by hash/extractor config for catalogue assets only, retain compact features where permitted and clean temporary audio/stems respecting dependencies and licenses. Query uploads use short-lived staging and are purged rather than kept as a reusable cache. Bound scratch space, upload size/duration, job duration and concurrent separator runs. Choose bucket region, encryption and lifecycle rules before storing media; do not purchase cloud storage, GPU time or transfer capacity without the user's approval of actual pricing and budget.
+Use private local-object caching by hash/extractor config for catalogue assets only, retain compact features where permitted and clean temporary audio/stems respecting dependencies and licenses. Query uploads use short-lived staging and are purged rather than kept as a reusable cache. Bound scratch space, upload size/duration, job duration and concurrent separator runs. If S3 becomes necessary, choose bucket region, encryption and lifecycle rules before storing media; do not purchase cloud storage, GPU time or transfer capacity without the user's approval of actual pricing and budget.
 
 ## 15. Milestone roadmap (no fixed deadline)
 
@@ -557,7 +557,8 @@ Progress through acceptance gates rather than calendar dates. The first mileston
 
 | Milestone | Focus | Acceptance gate / deliverable |
 |---|---|---|
-| Foundation | Bootstrap Git, dependency smoke tests, architecture decisions, license manifest, private S3 bucket/prefixes, PostgreSQL schema/migration, registration, hashes, decoder, quality flags, job records and CLI | Fresh environment starts; a small approved open-licensed fixture registers; repeat ingestion is idempotent; private uploads are bounded; no unauthorized ingestion |
+| Foundation | Bootstrap Git, dependency smoke tests, architecture decisions, license manifest, private local object root/prefixes, SQLite schema/migration, registration, hashes, decoder, quality flags, job records and CLI | Fresh environment starts; a small approved open-licensed fixture registers; repeat ingestion is idempotent; private uploads are bounded; no unauthorized ingestion |
+| Local catalogue acquisition | Curator-approved direct-download manifest, bounded HTTPS downloader, rights mapping, local quota and atomic catalogue registration | Only verified permitted files enter the existing catalogue; retries, redirects and storage failures leave no partial objects or unapproved tracks |
 | Analysis | Mix-level DSP and rhythm/drum baselines; temporary source separation and bass/vocal features; melody/harmony proxies, full-mix encoder, authorized lyrics, structure and whole-song embedding persistence | All ten dimensions have supported or explicit unavailable states; catalogue features are versioned/finite; temporary uploads can run the identical extractor without entering the index |
 | Retrieval | Exact whole-song per-aspect search, weights, coverage, uploaded-reference jobs, rights-gated catalogue enrollment, filters, explanations and local feedback | Controlled aspect-weight tests pass; up to five distinct catalogue results sort by score; unenrolled audio is purged, eligible uploads are indexed after scoring, and self/invalid matches are excluded |
 | Evaluation and training | Frozen judgments and splits; B0–B2 baselines; train and compare a rhythm adapter when eligible labels exist | Report real retrieval/latency metrics and failures without split leakage; select the best supported ranker or explicitly defer training |
@@ -571,9 +572,9 @@ Prioritize rights checks, query-upload privacy/cleanup, feature availability, re
 ## 16. Testing, operations and safety checklist
 
 - Unit tests for normalization, distances, weighting, coverage, finite vectors, filters, ID/hash, upload bounds, expired query cleanup, feedback/profile behavior and permissions.
-- Integration: approved S3 fixture -> catalogue analysis -> feature DB -> index; reference upload -> query job -> same extractor -> ranked top five -> optional verified enrollment or staged-object deletion; DB migrations from empty; worker interrupted and restarted; remove contributed tracks and profile.
+- Integration: approved local fixture -> catalogue analysis -> feature DB -> index; reference upload -> query job -> same extractor -> ranked top five -> optional verified enrollment or staged-object deletion; DB migrations from empty; worker interrupted and restarted; remove contributed tracks and profile.
 - Regression query set with stored seed/config, expected ordering constraints, stable ties, separate upload-analysis/retrieval timings and per-aspect availability.
-- File handling: catalogue ingestion only from approved objects and documented sources; query upload accepts bounded format/size/duration without arbitrary server paths or external fetches. Validate decoded content; avoid untrusted serialized model execution and review remote-code loading. Keep S3 private with least-privilege access, encryption and lifecycle deletion of abandoned query objects. Secrets via environment, not Git. Local service by default; before public exposure add authentication, rate limits, upload limits and privacy review.
+- File handling: local catalogue acquisition uses only approved direct URLs and reviewed source records, then the existing registration path; query upload accepts bounded format/size/duration without arbitrary server paths or external fetches. Validate decoded content; avoid untrusted serialized model execution and review remote-code loading. Restrict local storage permissions and delete abandoned query objects; if S3 is later enabled, require least-privilege access, encryption and lifecycle expiry. Secrets via environment, not Git. Local service by default; before public exposure add authentication, rate limits, upload limits and privacy review.
 - Structured logs: job/query ID, versions, durations, stage and error codes; no raw lyric text, private paths or permission evidence in public logs. Job failures retain partial successes, retry only appropriate recoverable failures. Instrument elapsed CPU/GPU time and memory if available.
 - Test fixture selection respects silence, missing modalities and rights. Include an upload not present in the catalogue: without approved rights it remains a one-off query and is purged; with approved catalogue rights it is added after ranking and its existing features are reused. Verify that training eligibility remains independent, duplicate hashes retain distinct source records, and success/error/timeout/restart paths clean staging and stems. Do not create or reconstruct music as a fallback. Public README/demo uses only cleared artifacts and truthful actual results; keep all raw audio and stems out of Git.
 - Model/card manifest: source URL, revision/hash, license, permitted uses, input requirements, limits and metrics. Data cards: source, allowed operations, actual counts, split and selection criteria. Dependency inventory, known risks and release notes for reproducibility.
@@ -593,7 +594,7 @@ A future client may add preview selection for **authorized existing** catalogue 
 | All musical aspects represented on day one of V1, implemented incrementally | Confirmed (baseline depth, not guaranteed SOTA) |
 | Pretrained models plus specialized custom training | Confirmed |
 | Dashboard for testing, swipe app deferred | Confirmed |
-| Verified open-licensed and eligible opted-in contributed originals in private S3; unenrolled uploads remain transient | Confirmed |
+| Verified open-licensed and eligible opted-in contributed originals in private local storage for the pilot; S3 optional later; unenrolled uploads remain transient | Confirmed |
 | Contributed recording requires approved catalogue rights; training, lyrics and demo require separate permissions | Confirmed |
 | Whole-song aspect similarity, on-demand reference analysis and fixed top-five results; no section matching in V1 | Confirmed |
 | No unauthorized music ingestion or public audio hosting | Confirmed |

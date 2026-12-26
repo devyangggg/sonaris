@@ -4,36 +4,18 @@ Local, rights-aware whole-song similarity search. Analyze an approved catalogue 
 
 ## What runs
 
-- Python 3.11+, `uv`, PostgreSQL + pgvector and a private S3-compatible bucket (MinIO locally). The React + TypeScript/Vite dashboard is compiled to static files served by FastAPI; in development Vite proxies to the API. TanStack Query manages frontend requests and upload-job polling. A separate Python worker handles durable catalogue analysis and uploaded-reference jobs.
+- Python 3.11+, `uv`, SQLite and a private local object root for the pilot; optional PostgreSQL + pgvector and S3-compatible storage (MinIO locally) use the same interfaces. The React + TypeScript/Vite dashboard is compiled to static files served by FastAPI; in development Vite proxies to the API. TanStack Query manages frontend requests and upload-job polling. A separate Python worker handles durable catalogue analysis and uploaded-reference jobs.
 - Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a pretrained music model or a calibrated probability of liking a track. Drum/bass representations from the mix are labeled proxies. Vocals require a locally supplied separator; otherwise that aspect is unavailable. Lyrics require separately authorized text.
 - For a search, only comparable available aspects contribute; their score is a weighted average and coverage reports the share of usable reference weight. A candidate with no comparable aspect is excluded. Results sort descending, with stable ID ties; fewer than five results are valid.
 
-No recordings, checkpoints, credentials or private rights evidence are included. Do **not** use external music downloads or add media to Git. The application does not provision paid cloud infrastructure.
+No recordings, checkpoints, credentials or private rights evidence are included. The local acquisition CLI accepts only curator-reviewed direct HTTPS recordings; it does not discover or approve sources. Do not fetch protected recordings or add any media to Git. The application does not provision paid cloud infrastructure.
 
-## Local setup (PostgreSQL + MinIO)
+## Local setup (recommended: SQLite + private local objects)
 
-```sh
-uv sync --group dev
-npm ci --prefix dashboard
-npm run build --prefix dashboard
-docker compose up -d
-uv run python -m sonaris.cli init-db
-uv run uvicorn sonaris.api:app --host 127.0.0.1 --port 8000
-```
-
-In another terminal, with the same environment:
+Use the **same** database file and object root for the CLI, API and worker. For the 5 GB-free-space pilot, keep persistent catalogue originals under 2 GiB and at least 2 GiB free for scratch, tools and in-flight downloads. The acquisition CLI enforces configurable limits; manual registration does not enforce a total catalogue quota. Use private filesystem permissions (for an existing setup, restrict its database and object root).
 
 ```sh
-uv run python -m sonaris.worker
-```
-
-Open <http://127.0.0.1:8000/> to use the built React dashboard. Compose binds PostgreSQL and MinIO to loopback and initializes a private local bucket. For frontend changes, run `npm run dev --prefix dashboard` and open <http://127.0.0.1:5173/> while FastAPI runs on port 8000; Vite proxies `/v1` and `/health` locally. The production-style `/` route serves only the compiled `dashboard/dist/`, so rebuild after UI changes. Both servers bind to loopback; do not expose them without authentication, abuse limits, upload isolation and a privacy review. The Docker-backed services require a running Docker daemon.
-
-### Without Docker: local development mode
-
-Use a single database file and object root for **the CLI, API and worker**:
-
-```sh
+umask 077
 mkdir -p .sonaris
 export SONARIS_DATABASE_URL="sqlite:///$PWD/.sonaris/local.db"
 export SONARIS_LOCAL_OBJECT_ROOT="$PWD/.sonaris/objects"
@@ -42,10 +24,15 @@ npm ci --prefix dashboard
 npm run build --prefix dashboard
 uv run python -m sonaris.cli init-db
 uv run uvicorn sonaris.api:app --host 127.0.0.1 --port 8000
-# In another terminal with those same exports: uv run python -m sonaris.worker
 ```
 
-SQLite and the local object adapter are for development/tests; production storage uses PostgreSQL + pgvector and private S3. Uploaded WAV, FLAC or OGG must be decodable, at most 100 MiB and 15 minutes with default settings. Set `SONARIS_MAX_UPLOAD_BYTES`, `SONARIS_MAX_DURATION_SECONDS` and `SONARIS_JOB_TTL_SECONDS` before starting both processes if adjusting limits.
+In another terminal, with **the same environment**, run `uv run python -m sonaris.worker`. Open <http://127.0.0.1:8000/> to use the built React dashboard. For frontend changes, run `npm run dev --prefix dashboard` and open <http://127.0.0.1:5173/> while FastAPI runs on port 8000; Vite proxies `/v1` and `/health` locally. The production-style `/` route serves only the compiled `dashboard/dist/`, so rebuild after UI changes. Both servers bind to loopback; do not expose them without authentication, abuse limits, upload isolation and a privacy review.
+
+### Optional PostgreSQL + MinIO integration setup
+
+Instead of the two local exports above, run `docker compose up -d` before `uv run python -m sonaris.cli init-db`, then start the API and worker with the default service settings. Compose binds PostgreSQL and MinIO to loopback and initializes a private local bucket; it requires a running Docker daemon. No paid cloud S3 bucket is required.
+
+SQLite and the local object adapter are for this local pilot and tests; PostgreSQL + pgvector and private S3 remain available for a future scale/deployment decision. Uploaded WAV, FLAC or OGG must be decodable, at most 100 MiB and 15 minutes with default settings; MP3 and MP4 are unsupported. Set `SONARIS_MAX_UPLOAD_BYTES`, `SONARIS_MAX_DURATION_SECONDS` and `SONARIS_JOB_TTL_SECONDS` before starting both processes if adjusting limits.
 
 ## Approve and register catalogue data
 
@@ -89,6 +76,35 @@ uv run python -m sonaris.cli list-tracks
 ```
 
 The worker analyzes registered tracks and indexes compatible whole-song features. `POST /v1/analysis/jobs` can enqueue/retry a registered track. During upload search, tick enrollment only when the file matches the exact-file-bound reviewed rights ID and owner ID. The current search is scored **before** the contribution is indexed, so it cannot recommend itself. Training requires a separate verified `model_training` grant. Without verified enrollment, the staging object and derived query data are purged after the job; short-lived orphan cleanup also handles interrupted work. Configure S3 lifecycle expiration for `queries/` before using a remote bucket. Do not place a public CDN or audio playback URL in front of catalogue originals.
+
+### Curator-approved local downloads
+
+The optional **local administrator CLI** downloads only direct HTTPS URLs listed in a private, reviewed JSON array. It does not search websites, scrape a catalogue, decide whether a license applies or fetch anything when tests run. Approve a corresponding rights record with `sonaris.cli approve-rights` **before** listing an item. For each entry, the rights ID, owner, source ID, license identifier and evidence reference must exactly match the reviewed record; catalogue storage, analysis and recommendation visibility must be permitted. Training remains a separate flag. Example shape (replace every illustrative value with verified evidence and an authorized source; keep the manifest outside Git):
+
+```json
+[{
+  "url": "https://approved.example/recordings/example.ogg",
+  "rights_id": "approved-001",
+  "owner_id": "local-curator",
+  "source_id": "catalogue-001",
+  "license_identifier": "verified-permission-id",
+  "evidence_ref": "private review reference (do not put real evidence in Git)",
+  "attribution": "Artist and recording attribution",
+  "title": "Approved title",
+  "artist": "Approved artist"
+}]
+```
+
+Run with the local SQLite setup above; the host must be explicitly allowlisted. Include an optional lowercase 64-character `sha256` when independently known:
+
+```sh
+uv run python -m sonaris.acquisition /private/approved-downloads.json \
+  --database-url "$SONARIS_DATABASE_URL" \
+  --object-root "$SONARIS_LOCAL_OBJECT_ROOT" \
+  --allow-host approved.example
+```
+
+This command streams a bounded file into ignored local staging, checks the decoded WAV/FLAC/OGG and reviewed rights, hashes it and calls the same catalogue registration path as `register-manifest`. It reports track IDs, source counts and actual catalogue/staging/free bytes. Default limits are 2 GiB of catalogue originals and 2 GiB minimum free; adjust with `--max-catalogue-bytes` and `--min-free-bytes` only after measuring available space. Failed or interrupted items clean staging; a subsequent run reaps staging left by a dead acquisition process. The CLI is fail-fast per batch: earlier successfully registered items stay in the catalogue and can be safely retried. No actual music source or quality benchmark is bundled.
 
 ## API and evaluation
 
