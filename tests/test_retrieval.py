@@ -47,6 +47,41 @@ def test_fingerprint_excludes_excerpt_but_not_similar_features():
     assert [hit.track_id for hit in rank(ref, [matching, similar, missing], options("rhythm"))] == ["missing", "similar"]
 
 
+def test_rank_deduplicates_recordings_and_backfills_distinct_hits():
+    from dataclasses import replace
+
+    import numpy as np
+
+    from sonaris.fingerprint import fingerprint_samples
+
+    rng = np.random.default_rng(734)
+    original = rng.normal(0, .1, 22050 * 8).astype("float32")
+    unrelated = rng.normal(0, .1, 22050 * 8).astype("float32")
+    full = fingerprint_samples(original, 22050)
+    excerpt = fingerprint_samples(original[20480:20480 + 22050 * 5], 22050)
+    other = fingerprint_samples(unrelated, 22050)
+    assert full and excerpt and other
+
+    def with_fingerprint(id_, vector, fingerprint):
+        item = candidate(id_, {"rhythm": feature("rhythm", vector)})
+        return replace(item, analysis=replace(item.analysis, recording_fingerprint=fingerprint))
+
+    ref = analysis("query", rhythm=feature("rhythm"))
+    candidates = [
+        with_fingerprint("duplicate", (1, .2), excerpt),
+        with_fingerprint("winner", (1, 0), full),
+        with_fingerprint("similar", (1, .1), other),
+        with_fingerprint("missing", (1, .3), None),
+        with_fingerprint("invalid", (1, .4), "invalid"),
+        with_fingerprint("backfill", (1, .5), None),
+        with_fingerprint("sixth", (1, .6), None),
+    ]
+    hits = rank(ref, candidates, options("rhythm"))
+    assert [hit.track_id for hit in hits] == ["winner", "similar", "missing", "invalid", "backfill"]
+    assert [hit.rank for hit in hits] == [1, 2, 3, 4, 5]
+    assert all(first.score > second.score for first, second in zip(hits, hits[1:]))
+
+
 def test_empty_one_five_and_six_plus():
     ref = analysis("ref", rhythm=feature("rhythm"))
     opts = options("rhythm")

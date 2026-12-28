@@ -152,11 +152,15 @@ def rank(
         scored.append((score, candidate, coverage, scores))
     scored.sort(key=lambda row: (-row[0], row[1].track_id))
     seen = set()
+    fingerprints = []
     hits = []
     for score, candidate, coverage, scores in scored:
-        if candidate.sha256 in seen:
+        fingerprint = candidate.analysis.recording_fingerprint
+        if candidate.sha256 in seen or any(same_recording(fingerprint, accepted) for accepted in fingerprints):
             continue
         seen.add(candidate.sha256)
+        if fingerprint is not None:
+            fingerprints.append(fingerprint)
         hits.append(SearchHit(track_id=candidate.track_id, title=candidate.title, artist=candidate.artist, score=score, coverage=coverage, aspects=scores, rank=len(hits) + 1))
         if len(hits) == TOP_RESULTS:
             break

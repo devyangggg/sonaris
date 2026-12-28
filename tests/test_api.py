@@ -13,6 +13,7 @@ from sonaris.api import create_app
 from sonaris.catalogue import CatalogRepository
 from sonaris.config import Settings
 from sonaris.domain import ANALYSIS_VERSION, Permissions, RightsRecord
+from sonaris.fingerprint import same_recording
 from sonaris.storage import LocalObjectStore
 from sonaris.query import expire_jobs
 from sonaris.worker import run_once
@@ -84,6 +85,81 @@ def test_upload_rank_then_promote_and_purge(setup):
     assert job["enrollment"]["training_permitted"] is False
     assert not list((store.root / "queries").rglob("audio"))
     assert "audio_key" not in job
+
+
+def test_indexed_search_deduplicates_recordings_and_backfills(setup):
+    root, repo, _, client = setup
+    analyzer = Analyzer()
+    rng = np.random.default_rng(849)
+    sample_rate = 22050
+    sample_count = sample_rate * 4
+    seed = rng.normal(0, .1, sample_count).astype("float32")
+    recording = rng.normal(0, .1, sample_count).astype("float32")
+    times = np.arange(sample_count) / sample_rate
+    other_recordings = [
+        (.3 * np.sin(2 * np.pi * frequency * times)
+         + rng.normal(0, .01, sample_count)).astype("float32")
+        for frequency in (220, 440, 880, 1760)
+    ]
+    sources = [(seed, "PCM_16"), (recording, "PCM_16"), (recording, "PCM_24")]
+    sources.extend((samples, "PCM_16") for samples in other_recordings)
+
+    track_ids, analyses, digests = [], [], []
+    for index, (samples, subtype) in enumerate(sources):
+        path = root / f"recording-{index}.wav"
+        sf.write(path, samples, sample_rate, subtype=subtype)
+        digests.append(hashlib.sha256(path.read_bytes()).hexdigest())
+        analysis = analyzer.analyze(path)
+        analyses.append(analysis)
+        repo.approve_rights(rights(f"recording-rights-{index}", "owner"))
+        track_ids.append(repo.register_file(
+            path, rights_id=f"recording-rights-{index}", title=f"Numeric {index}",
+            artist="Synthetic", owner_id="owner", analysis=analysis,
+        ))
+
+    assert digests[1] != digests[2]
+    fingerprints = [analysis.recording_fingerprint for analysis in analyses]
+    assert all(fingerprints)
+    assert same_recording(fingerprints[1], fingerprints[2])
+    assert all(
+        not same_recording(fingerprints[i], fingerprints[j])
+        for i in range(len(fingerprints)) for j in range(i)
+        if (j, i) != (1, 2)
+    )
+
+    # Score candidates separately through the API to determine the expected order.
+    individually_scored = []
+    for track_id in track_ids[1:]:
+        response = client.post("/v1/search", json={
+            "track_id": track_ids[0], "aspects": ["overall"],
+            "filters": {"track_id": track_id},
+        })
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert len(results) == 1
+        individually_scored.append(results[0])
+    ordered = sorted(individually_scored, key=lambda hit: (-hit["score"], hit["track_id"]))
+    duplicate_ids = set(track_ids[1:3])
+    # Both copies would otherwise appear in the un-deduplicated top five.
+    assert sum(hit["track_id"] in duplicate_ids for hit in ordered[:5]) == 2
+    representative = next(hit["track_id"] for hit in ordered if hit["track_id"] in duplicate_ids)
+    expected = [
+        hit["track_id"] for hit in ordered
+        if hit["track_id"] not in duplicate_ids or hit["track_id"] == representative
+    ]
+
+    response = client.post("/v1/search", json={"track_id": track_ids[0], "aspects": ["overall"]})
+    assert response.status_code == 200
+    results = response.json()["results"]
+    result_ids = [hit["track_id"] for hit in results]
+    assert len(result_ids) == 5
+    assert result_ids == expected
+    assert len(set(result_ids)) == 5
+    assert track_ids[0] not in result_ids
+    assert set(result_ids) & duplicate_ids == {representative}
+    assert [hit["score"] for hit in results] == sorted(
+        (hit["score"] for hit in results), reverse=True
+    )
 
 
 def test_excerpt_upload_excludes_full_recording_and_cleans_up(setup):
