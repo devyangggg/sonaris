@@ -19,6 +19,7 @@ def test_reindex_replaces_legacy_drum_analysis_without_duplicate_jobs(tmp_path, 
     store = LocalObjectStore(tmp_path / "objects")
     monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(store.root))
     database_url = f"sqlite:///{tmp_path / 'catalogue.db'}"
+    monkeypatch.setenv("SONARIS_DATABASE_URL", database_url)
     repo = CatalogRepository(database_url, object_store=store)
     repo.init_schema()
     rights = RightsRecord(
@@ -88,6 +89,7 @@ def test_reindex_skips_revoked_rights(tmp_path, monkeypatch, capsys):
     store = LocalObjectStore(tmp_path / "objects")
     monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(store.root))
     database_url = f"sqlite:///{tmp_path / 'catalogue.db'}"
+    monkeypatch.setenv("SONARIS_DATABASE_URL", database_url)
     repo = CatalogRepository(database_url, object_store=store)
     repo.init_schema()
     permissions = Permissions(catalogue_storage=True, catalogue_analysis=True,

@@ -43,13 +43,26 @@ class CatalogRepository:
             path = database_url.removeprefix("sqlite:///")
             if path == database_url:
                 raise ValueError("SQLite URL must start with sqlite:///")
+            if object_store is None:
+                configured_root = os.environ.get("SONARIS_LOCAL_OBJECT_ROOT")
+                if configured_root is not None:
+                    configured_url = os.environ.get("SONARIS_DATABASE_URL", "")
+                    prefix = "sqlite:///"
+                    configured_path = configured_url.removeprefix(prefix)
+                    matches = (
+                        configured_url.startswith(prefix)
+                        and path not in ("", ":memory:")
+                        and configured_path not in ("", ":memory:")
+                        and Path(path).resolve() == Path(configured_path).resolve()
+                    )
+                    if not matches:
+                        raise ValueError("SONARIS_LOCAL_OBJECT_ROOT requires a matching SQLite SONARIS_DATABASE_URL")
+                default_root = path + ".objects" if path != ":memory:" else ".sonaris-objects"
+                root = Path(configured_root if configured_root is not None else default_root)
+                object_store = LocalObjectStore(root)
             self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA foreign_keys=ON")
-            if object_store is None:
-                default_root = path + ".objects" if path != ":memory:" else ".sonaris-objects"
-                root = Path(os.environ.get("SONARIS_LOCAL_OBJECT_ROOT", default_root))
-                object_store = LocalObjectStore(root)
         else:
             import psycopg
             from psycopg.rows import dict_row
@@ -205,18 +218,25 @@ class CatalogRepository:
                 if analysis is not None and not rights.permissions.lyrics_analysis and (feature := analysis.features.get("lyrics")) is not None and feature.vector is not None:
                     raise PermissionError("lyrics analysis is not permitted")
                 existing = self._execute("SELECT track_id FROM tracks WHERE sha256=? AND rights_id=?", (digest, rights_id)).fetchone()
+                asset = self._execute("SELECT object_key FROM assets WHERE sha256=?", (digest,)).fetchone()
+                repaired = False
+                if asset:
+                    if not self.object_store.exists(asset["object_key"]):
+                        self.object_store.upload(path, asset["object_key"])
+                        repaired = True
+                else:
+                    self.object_store.upload(path, key)
+                    uploaded = True
+                    self._execute("INSERT INTO assets VALUES (?,?)", (digest, key))
                 if existing:
                     track_id = existing["track_id"]
                 else:
-                    if not self._execute("SELECT sha256 FROM assets WHERE sha256=?", (digest,)).fetchone():
-                        self.object_store.upload(path, key)
-                        uploaded = True
-                        self._execute("INSERT INTO assets VALUES (?,?)", (digest, key))
                     track_id = str(uuid.uuid4())
                     self._execute("INSERT INTO tracks VALUES (?,?,?,?,?)", (track_id, digest, rights_id, title, artist))
                 if analysis is not None:
-                    self._save_analysis(track_id, analysis)
-                    self._execute("UPDATE analysis_jobs SET status='completed' WHERE track_id=? AND version=? AND status='queued'", (track_id, analysis.version))
+                    if not (existing and repaired and self._execute("SELECT track_id FROM analyses WHERE track_id=? AND version=?", (track_id, analysis.version)).fetchone()):
+                        self._save_analysis(track_id, analysis)
+                        self._execute("UPDATE analysis_jobs SET status='completed' WHERE track_id=? AND version=? AND status='queued'", (track_id, analysis.version))
                 elif not self._execute("SELECT track_id FROM analyses WHERE track_id=? AND version=?", (track_id, ANALYSIS_VERSION)).fetchone():
                     self._enqueue_analysis_job(str(uuid.uuid4()), track_id, ANALYSIS_VERSION)
                 if job_id is not None:

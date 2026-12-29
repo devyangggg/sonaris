@@ -94,6 +94,92 @@ def test_approved_source_registers_once_and_participates_in_search(local):
     assert len(list((store.root / "catalog").iterdir())) == 1
 
 
+def test_pinned_redownload_restores_missing_analyzed_original(local):
+    tmp, repo, store = local
+    data = numeric_audio(tmp / "original.wav", 101)
+    digest = hashlib.sha256(data).hexdigest()
+    item = entry(sha256=digest)
+    approve(repo, item, digest=digest)
+    track = acquire(local, [item], data)[0]
+    assert run_once(repo, store, Analyzer(), "worker")
+    before_track = repo.get_track(track)
+    before_candidate = repo.get_candidate(track)
+    jobs = [tuple(row) for row in repo._execute("SELECT * FROM analysis_jobs").fetchall()]
+    assert before_candidate is not None
+    assert jobs
+
+    original = store.root / "catalog" / digest
+    original.unlink()
+    assert acquire(local, [item], data) == [track]
+
+    assert original.read_bytes() == data
+    assert repo.get_track(track) == before_track
+    assert [record["track_id"] for record in repo.list_tracks()] == [track]
+    assert repo.get_candidate(track) == before_candidate
+    assert [tuple(row) for row in repo._execute("SELECT * FROM analysis_jobs").fetchall()] == jobs
+    query = tmp / "query.wav"
+    numeric_audio(query, 102)
+    hits = rank(Analyzer().analyze(query), repo.list_candidates(), SearchOptions(aspects=("overall",)))
+    assert [hit.track_id for hit in hits] == [track]
+    assert not list((tmp / "acquisition-tmp").rglob("original"))
+
+
+def test_pinned_redownload_rejects_changed_bytes_without_republishing(local):
+    tmp, repo, store = local
+    data = numeric_audio(tmp / "original.wav", 103)
+    digest = hashlib.sha256(data).hexdigest()
+    item = entry(sha256=digest)
+    approve(repo, item, digest=digest)
+    track = acquire(local, [item], data)[0]
+    original = store.root / "catalog" / digest
+    original.unlink()
+    changed = numeric_audio(tmp / "changed.wav", 104)
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        acquire(local, [item], changed)
+
+    assert not original.exists()
+    assert not (store.root / "catalog" / hashlib.sha256(changed).hexdigest()).exists()
+    assert [record["track_id"] for record in repo.list_tracks()] == [track]
+    assert not list((tmp / "acquisition-tmp").rglob("original"))
+
+
+@pytest.mark.parametrize("failure", ["quota", "free_space", "revoked", "revoked_during_transfer"])
+def test_missing_original_restore_respects_limits_and_rights(local, failure):
+    tmp, repo, store = local
+    data = numeric_audio(tmp / "original.wav", 105)
+    digest = hashlib.sha256(data).hexdigest()
+    item = entry(sha256=digest)
+    approve(repo, item, digest=digest)
+    track = acquire(local, [item], data)[0]
+    original = store.root / "catalog" / digest
+    original.unlink()
+
+    kwargs = {}
+    fetch = transfer(data)
+    if failure == "quota":
+        kwargs["max_catalogue_bytes"] = len(data) - 1
+    elif failure == "free_space":
+        kwargs.update(min_free_bytes=4, free_bytes=lambda path: len(data) + 3)
+    elif failure == "revoked":
+        repo.approve_rights(replace(repo.get_rights(item.rights_id), verified=False))
+        def fetch(*args, **kwargs):
+            raise AssertionError("Revoked rights must be rejected before download")
+    else:
+        def fetch(url, path, **kwargs):
+            repo.approve_rights(replace(repo.get_rights(item.rights_id), verified=False))
+            return transfer(data)(url, path, **kwargs)
+
+    kwargs.setdefault("min_free_bytes", 0)
+    with pytest.raises(PermissionError if failure.startswith("revoked") else ValueError):
+        acquire_batch([item], repo, object_root=store.root,
+                      allowed_hosts={"cleared.example"}, transfer=fetch, **kwargs)
+
+    assert not original.exists()
+    assert [row[0] for row in repo._execute("SELECT track_id FROM tracks").fetchall()] == [track]
+    assert not list((tmp / "acquisition-tmp").rglob("original"))
+
+
 def test_shared_bytes_keep_distinct_rights_and_one_original(local):
     tmp, repo, store = local
     file = tmp / "numeric.flac"

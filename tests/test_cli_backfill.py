@@ -15,6 +15,7 @@ def test_backfill_preserves_analyses_rights_and_is_idempotent(tmp_path, monkeypa
     root = tmp_path / "objects"
     monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(root))
     url = f"sqlite:///{tmp_path / 'catalogue.db'}"
+    monkeypatch.setenv("SONARIS_DATABASE_URL", url)
     store = LocalObjectStore(root)
     repo = CatalogRepository(url, object_store=store)
     repo.init_schema()

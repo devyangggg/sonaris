@@ -1,6 +1,7 @@
 """Private object storage adapters; no bucket is created or made public here."""
 import shutil
 from pathlib import Path
+from stat import S_ISREG
 
 
 class ObjectStore:
@@ -13,6 +14,17 @@ class ObjectStore:
 
     def upload(self, path: Path, key: str) -> None:
         self.client.upload_file(str(path), self.bucket, key)
+
+    def exists(self, key: str) -> bool:
+        from botocore.exceptions import ClientError
+
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise
+        return True
 
     def download(self, key: str, path: Path) -> None:
         self.client.download_file(self.bucket, key, str(path))
@@ -62,24 +74,38 @@ class LocalObjectStore:
         finally:
             Path(name).unlink(missing_ok=True)
 
+    def exists(self, key: str) -> bool:
+        return self._path(key).is_file()
+
     def download(self, key: str, path: Path) -> None:
         shutil.copyfile(self._path(key), path)
 
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)
 
-    def list_objects(self, prefix: str, *, limit: int, cursor: str | None = None):
+    def _list_local(self, prefix: str, *, limit: int, cursor: str | None, sizes: bool):
         if limit <= 0:
             raise ValueError("limit must be positive")
-        entries = sorted((str(path.relative_to(self.root)), path) for path in self.root.rglob("*") if path.is_file() and str(path.relative_to(self.root)).startswith(prefix))
-        selected = [(key, path) for key, path in entries if cursor is None or key > cursor][:limit + 1]
-        next_cursor = selected[limit - 1][0] if len(selected) > limit else None
-        return [(key, path.stat().st_mtime) for key, path in selected[:limit]], next_cursor
+        entries = []
+        for path in self.root.rglob("*"):
+            key = str(path.relative_to(self.root))
+            if not key.startswith(prefix) or (cursor is not None and key <= cursor):
+                continue
+            # Atomic uploads are not published catalogue objects or part of its quota.
+            if sizes and path.name.startswith(".upload-"):
+                continue
+            try:
+                metadata = path.lstat()
+            except FileNotFoundError:
+                continue  # A concurrent upload or deletion moved it after enumeration.
+            if S_ISREG(metadata.st_mode):
+                entries.append((key, metadata.st_size if sizes else metadata.st_mtime))
+        entries.sort()
+        next_cursor = entries[limit - 1][0] if len(entries) > limit else None
+        return entries[:limit], next_cursor
+
+    def list_objects(self, prefix: str, *, limit: int, cursor: str | None = None):
+        return self._list_local(prefix, limit=limit, cursor=cursor, sizes=False)
 
     def list_object_sizes(self, prefix: str, *, limit: int, cursor: str | None = None):
-        if limit <= 0:
-            raise ValueError("limit must be positive")
-        entries = sorted((str(path.relative_to(self.root)), path) for path in self.root.rglob("*") if path.is_file() and str(path.relative_to(self.root)).startswith(prefix))
-        selected = [(key, path) for key, path in entries if cursor is None or key > cursor][:limit + 1]
-        next_cursor = selected[limit - 1][0] if len(selected) > limit else None
-        return [(key, path.stat().st_size) for key, path in selected[:limit]], next_cursor
+        return self._list_local(prefix, limit=limit, cursor=cursor, sizes=True)

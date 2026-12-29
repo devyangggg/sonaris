@@ -90,8 +90,10 @@ def test_invalid_inputs(catalogue, categories, latencies):
 def test_cli_existing_inputs_and_exclusive_output(catalogue, tmp_path, monkeypatch):
     _, path, store = catalogue
     monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(store.root))
+    database_url = f"sqlite:///{path}"
+    monkeypatch.setenv("SONARIS_DATABASE_URL", database_url)
     output = tmp_path / "report.json"
-    args = ["--database-url", f"sqlite:///{path}", "--output", str(output)]
+    args = ["--database-url", database_url, "--output", str(output)]
     assert main(args) == 0
     original = output.read_text()
     assert json.loads(original)["provenance"]["latencies"] == "not_measured"

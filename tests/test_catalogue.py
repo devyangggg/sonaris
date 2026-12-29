@@ -5,6 +5,7 @@ import threading
 import time
 import wave
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -40,12 +41,45 @@ def register(repo, path, analysis, rights_id="right-a", owner="owner"):
     return repo.register_file(path, rights_id=rights_id, title="Title", artist="Artist", owner_id=owner, analysis=analysis)
 
 
+def test_configured_local_root_requires_matching_database(tmp_path, monkeypatch):
+    root = tmp_path / "live-objects"
+    audio = root / "catalog" / "audio"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"live audio")
+    os.utime(audio, (1, 1))
+    live_url = f"sqlite:///{tmp_path / 'live.db'}"
+    temporary_url = f"sqlite:///{tmp_path / 'temporary.db'}"
+    monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(root))
+    monkeypatch.setenv("SONARIS_DATABASE_URL", live_url)
+
+    with pytest.raises(ValueError, match="matching SQLite SONARIS_DATABASE_URL"):
+        CatalogRepository(temporary_url)
+    assert audio.read_bytes() == b"live audio"
+
+    monkeypatch.delenv("SONARIS_DATABASE_URL")
+    with pytest.raises(ValueError, match="matching SQLite SONARIS_DATABASE_URL"):
+        CatalogRepository(temporary_url)
+    assert audio.read_bytes() == b"live audio"
+
+    explicit_store = LocalObjectStore(tmp_path / "temporary-objects")
+    explicit_repo = CatalogRepository(temporary_url, object_store=explicit_store)
+    explicit_repo.init_schema()
+    assert explicit_repo.object_store is explicit_store
+    assert audio.read_bytes() == b"live audio"
+
+    monkeypatch.setenv("SONARIS_DATABASE_URL", f"sqlite:///{tmp_path}/./live.db")
+    matching_repo = CatalogRepository(live_url)
+    assert matching_repo.object_store.root == root
+    assert audio.read_bytes() == b"live audio"
+
+
 def test_manifest_registration_queues_analysis_and_shares_local_root(tmp_path, monkeypatch, capsys):
     from sonaris.cli import main
 
     root = tmp_path / "configured-objects"
     monkeypatch.setenv("SONARIS_LOCAL_OBJECT_ROOT", str(root))
     url = f"sqlite:///{tmp_path / 'catalogue.db'}"
+    monkeypatch.setenv("SONARIS_DATABASE_URL", url)
     rights_path = tmp_path / "rights.json"
     rights_path.write_text(json.dumps({"rights_id": "r", "source_id": "s", "owner_id": "o", "license_identifier": "license", "evidence": "reviewed", "verified": True, "permissions": {"catalogue_storage": True, "catalogue_analysis": True, "recommendation_visibility": True}}))
     main(["--database-url", url, "approve-rights", str(rights_path)])
@@ -173,6 +207,129 @@ def test_idempotence_source_rights_persistence_and_shared_delete(setup_catalogue
     restarted.delete_track(b)
     assert not object_path.exists()
     assert restarted.list_candidates() == []
+
+
+def test_missing_original_repair_preserves_existing_track_and_analysis(setup_catalogue):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+    before = repo.get_track(track_id)
+    object_path = store.root / "catalog" / analysis.sha256
+    object_path.unlink()
+
+    changed = replace(analysis, duration_s=2.0)
+    assert register(repo, path, changed) == track_id
+    assert object_path.read_bytes() == path.read_bytes()
+    assert repo.get_track(track_id) == before
+    assert repo.get_candidate(track_id).analysis == analysis
+
+
+def test_repair_unready_track_queues_analysis(setup_catalogue):
+    repo, store, path, _, rights, _ = setup_catalogue
+    make_silent_wav(path)
+    repo.approve_rights(rights)
+    kwargs = dict(rights_id=rights.rights_id, title="T", artist="A", owner_id=rights.owner_id)
+    track_id = repo.register_file(path, **kwargs)
+    job = repo.claim_analysis_job(now=10)
+    repo.update_analysis_job(job["id"], {"status": "failed"}, lease_token=job["lease_token"], now=11)
+    object_path = store.root / "catalog" / hashlib.sha256(path.read_bytes()).hexdigest()
+    object_path.unlink()
+
+    assert repo.register_file(path, **kwargs) == track_id
+    assert object_path.read_bytes() == path.read_bytes()
+    assert repo.get_track(track_id)["analysis_status"] == "queued"
+    assert repo.claim_analysis_job(now=12)["track_id"] == track_id
+
+
+def test_missing_shared_original_repaired_for_another_rights_record(setup_catalogue):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    first = register(repo, path, analysis)
+    second_rights = replace(rights, rights_id="right-b")
+    repo.approve_rights(second_rights)
+    object_path = store.root / "catalog" / analysis.sha256
+    object_path.unlink()
+
+    second = register(repo, path, analysis, "right-b")
+    assert first != second
+    assert object_path.read_bytes() == path.read_bytes()
+    assert repo.get_candidate(first).analysis == analysis
+    assert repo.get_candidate(second).analysis == analysis
+
+
+def test_present_original_is_not_rewritten(setup_catalogue, monkeypatch):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+
+    def fail_upload(*args):
+        raise AssertionError("present object must not be uploaded")
+
+    monkeypatch.setattr(store, "upload", fail_upload)
+    assert register(repo, path, analysis) == track_id
+
+
+def test_repair_rejects_wrong_original_and_revoked_rights(setup_catalogue):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    rights = replace(rights, approved_sha256=analysis.sha256)
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+    object_path = store.root / "catalog" / analysis.sha256
+    object_path.unlink()
+    path.write_bytes(b"different original")
+    with pytest.raises(ValueError, match="analysis does not match"):
+        register(repo, path, analysis)
+    with pytest.raises(PermissionError, match="preapproved hash"):
+        repo.register_file(path, rights_id=rights.rights_id, title="T", artist="A",
+                           owner_id=rights.owner_id, analysis=replace(analysis, sha256=hashlib.sha256(path.read_bytes()).hexdigest()), enrollment=True)
+    path.write_bytes(b"synthetic nonmusical data")
+    repo.approve_rights(replace(rights, verified=False))
+    with pytest.raises(PermissionError):
+        register(repo, path, analysis)
+    assert not object_path.exists()
+    repo.approve_rights(rights)
+    assert repo.get_candidate(track_id).analysis == analysis
+
+
+def test_failed_repair_preserves_track_and_does_not_publish(setup_catalogue, monkeypatch):
+    repo, store, path, analysis, rights, _ = setup_catalogue
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+    object_path = store.root / "catalog" / analysis.sha256
+    object_path.unlink()
+
+    def fail_upload(*args):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr(store, "upload", fail_upload)
+    with pytest.raises(OSError, match="storage unavailable"):
+        register(repo, path, analysis)
+    assert not object_path.exists()
+    assert repo.get_candidate(track_id).analysis == analysis
+
+
+def test_s3_exists_only_treats_missing_as_absent():
+    from botocore.exceptions import ClientError
+    from sonaris.storage import ObjectStore
+
+    class Client:
+        def __init__(self, code):
+            self.code = code
+
+        def head_object(self, **kwargs):
+            if self.code:
+                raise ClientError({"Error": {"Code": self.code, "Message": "error"}}, "HeadObject")
+
+    store = ObjectStore.__new__(ObjectStore)
+    store.bucket = "bucket"
+    for code in ("404", "NoSuchKey", "NotFound"):
+        store.client = Client(code)
+        assert not store.exists("catalog/key")
+    store.client = Client(None)
+    assert store.exists("catalog/key")
+    store.client = Client("AccessDenied")
+    with pytest.raises(ClientError):
+        store.exists("catalog/key")
 
 
 def test_storage_failure_does_not_publish_or_remove_track(setup_catalogue, monkeypatch):
@@ -350,6 +507,33 @@ def test_expiry_never_steals_live_lease(setup_catalogue):
     with pytest.raises(PermissionError):
         repo.update_job("expiring", {"status": "complete"}, lease_token=lease["lease_token"], now=111)
     assert repo.list_cleanup_jobs()[0]["id"] == "expiring"
+
+
+def test_local_listing_ignores_unpublished_and_disappearing_files(tmp_path, monkeypatch):
+    store = LocalObjectStore(tmp_path / "objects")
+    source = tmp_path / "source"
+    source.write_bytes(b"ready")
+    store.upload(source, "catalog/ready")
+    temporary = store.root / "catalog" / ".upload-active"
+    temporary.write_bytes(b"incomplete")
+    disappearing = store.root / "catalog" / "moving"
+    disappearing.write_bytes(b"moving")
+    original_lstat = Path.lstat
+    vanished = []
+
+    def lstat(path, *args, **kwargs):
+        if path == disappearing:
+            path.unlink()
+            vanished.append(path)
+            raise FileNotFoundError(path)
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    assert store.list_object_sizes("catalog/", limit=10) == ([("catalog/ready", 5)], None)
+    assert vanished == [disappearing]
+    objects, cursor = store.list_objects("catalog/", limit=10)
+    assert {key for key, _ in objects} == {"catalog/.upload-active", "catalog/ready"}
+    assert cursor is None
 
 
 def test_reconciliation_removes_only_old_unreferenced_objects(setup_catalogue):
