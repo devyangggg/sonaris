@@ -1,18 +1,48 @@
 # Sonaris
 
-Local, rights-aware whole-song similarity search. Analyze an approved catalogue once; upload a reference to score its **five highest-scoring distinct matches** across selected musical aspects. Uploads are temporary unless explicitly enrolled with a previously approved, exact-file-bound rights record. This is an engineering portfolio prototype, **not** a playback service or a public upload endpoint.
+**Find songs by sound, not just genre labels.** Upload a song you already like, choose which parts of its sound matter to you, and get **up to five** ranked matches from a catalogue you are permitted to analyze. Sonaris compares whole recordings; it does not predict how much you will like a song.
 
-## What runs
+This is a local engineering portfolio prototype, not a playback service or a public upload endpoint. The repository includes **no music files, private rights evidence, trained recommendation weights, or song database**. Bring your own rights-reviewed recordings to get results; do not commit recordings, checkpoints, credentials or private rights evidence.
 
-- Python 3.11+, `uv`, SQLite and a private local object root for the pilot; optional PostgreSQL + pgvector and S3-compatible storage (MinIO locally) use the same interfaces. The React + TypeScript/Vite dashboard is compiled to static files served by FastAPI; in development Vite proxies to the API. TanStack Query manages frontend requests and upload-job polling. A separate Python worker handles durable catalogue analysis and uploaded-reference jobs.
-- Ten aspect slots: rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall. Deterministic DSP features provide a baseline, not a calibrated probability of liking a track. Bass from the mix is a labeled proxy, not verified instrument presence. Drums and vocals require the optional Demucs separator; without it, these aspects are unavailable, and drum-only/vocal-only searches return a clear unavailable-reference error rather than ranking piano transients. Lyrics require separately authorized text.
-- For a search, only comparable available aspects contribute; their score is a weighted average and coverage reports the share of usable reference weight. A candidate with no comparable aspect is excluded. Results sort descending, with stable ID ties; fewer than five results are valid.
+## How it works
 
-No recordings, checkpoints, credentials or private rights evidence are included. The local acquisition CLI accepts only curator-reviewed direct HTTPS recordings; it does not discover or approve sources. Do not fetch protected recordings or add any media to Git. The application does not provision paid cloud infrastructure.
+Think of Sonaris as a comparison desk: it makes the same kind of sound notes for every approved catalogue track and for your uploaded reference, then finds the closest notes in the areas you choose.
+
+```text
+Approved recordings -> rights check -> background worker -> whole-song features -> catalogue
+                                                                    |
+Your WAV/FLAC/OGG -> local API -> background worker -> features -> weighted comparison
+                                                           -> up to five ranked tracks
+```
+
+1. An administrator registers recordings with independently reviewed storage, analysis and recommendation permissions. A worker analyzes each **whole song ahead of searches** and stores its feature vectors; tracks can be reindexed when analysis changes.
+2. You upload a reference recording. The worker analyzes it on the spot with the same method; its audio is normally temporary.
+3. You select aspects such as rhythm or harmony and can adjust their relative weights. Sonaris compares only aspects available for **both** songs. It ranks the eligible catalogue by weighted audio similarity, removes known duplicate recordings, and returns up to five results. **Coverage** tells you how much of your selected sound could actually be compared.
+
+The ten selectable aspects are **rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall**. They are not ten isolated stems. Most use signal measurements from the complete mix: melody and bass can only be *proxies* for those parts; structure is summarized over the whole recording, not matched by section. With the optional pretrained Demucs separator, the worker can estimate drum, bass and vocal stems. Drums and vocals are unavailable without a usable stem; bass otherwise uses a low-frequency mix proxy. Silence, a missing stem or insufficient input can make other aspects unavailable too. Lyrics are **not transcribed from audio**: only separately supplied, authorized text can be analyzed through the API, and the normal dashboard upload does not collect lyrics. No rhyme analysis is implemented.
+
+A match score expresses similarity between comparable audio features, **not** a likelihood you will enjoy a track or a validated improvement over another recommender. Coverage falls when the requested aspects cannot be compared. Exact matching recordings and confidently detected shared recordings or excerpts are excluded; covers, remixes and every same-artist track are **not** guaranteed to be excluded.
+
+## What this project uses
+
+| Part | Technology | What it does |
+| --- | --- | --- |
+| Dashboard | React 19, TypeScript, Vite 7, TanStack Query | Step-by-step upload, job polling, catalogue browsing and feedback |
+| API and background jobs | Python 3.11+, FastAPI, Uvicorn, SQLAlchemy | Accepts local requests, stores jobs and rights records; a separate worker analyzes audio |
+| Audio analysis | SoundFile, NumPy, SciPy | Decodes WAV/FLAC/OGG and calculates deterministic whole-song signal features |
+| Optional stem separation | Pretrained Demucs (`htdemucs`) and PyTorch | Estimates drums, bass and vocals when explicitly enabled; first use may download its checkpoint |
+| Data | SQLite + private local files by default; optional PostgreSQL/pgvector + S3-compatible storage (MinIO locally) | Holds catalogue metadata, features and original recordings |
+| Offline research | Evaluation, calibration and optional training CLIs | Tests quality with permitted recordings and human judgments; the optional trainer does **not** change live ranking automatically |
+
+The main code path is [the React app](dashboard/src/App.tsx) and [search form](dashboard/src/components/SearchForm.tsx) → [FastAPI](src/sonaris/api.py) → [worker](src/sonaris/worker.py) → [analyzer](src/sonaris/analyzer.py) and [features](src/sonaris/features.py) → [ranking](src/sonaris/retrieval.py). [CLI commands](src/sonaris/cli.py) and [catalogue storage](src/sonaris/catalogue.py) prepare the searchable tracks.
+
+**Did we train a recommendation model?** No custom trained model or weights are shipped or used in live searches. Default ranking uses deterministic audio features and cosine similarity. Demucs, if enabled, is **pretrained by its upstream authors**; its checkpoint is downloaded to your local cache, not committed here. An optional rhythm/drum training experiment exists but requires separately training-permitted, labeled data and is not the deployed ranker. A `model_training` rights flag grants permission; it does not mean training has happened.
 
 ## Local setup (recommended: SQLite + private local objects)
 
-Use the **same** database file and object root for the CLI, API and worker. For the 5 GB-free-space pilot, keep persistent catalogue originals under 2 GiB and at least 2 GiB free for scratch, tools and in-flight downloads. The acquisition CLI enforces configurable limits; manual registration does not enforce a total catalogue quota. Use private filesystem permissions (for an existing setup, restrict its database and object root).
+You need Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js 22.12+ (or 20.19+) and npm. Use Python 3.11 or 3.12 on Intel macOS if you plan to enable Demucs. You also need your own rights-reviewed WAV, FLAC or OGG files: a fresh clone has **no tracks to recommend**. See [Approve and register catalogue data](#approve-and-register-catalogue-data) before expecting search results.
+
+From the repository root, use the **same** database file and object root for the CLI, API and worker. For a machine with about 5 GB free, keep catalogue originals under 2 GiB and at least 2 GiB available for scratch, model downloads and in-flight transfers. The download CLI enforces configurable limits; manual registration does not enforce a total catalogue quota. Keep the database, objects and rights evidence private.
 
 ```sh
 umask 077
@@ -23,14 +53,37 @@ uv sync --group dev
 npm ci --prefix dashboard
 npm run build --prefix dashboard
 uv run python -m sonaris.cli init-db
+```
+
+Start the API in this terminal:
+
+```sh
 uv run uvicorn sonaris.api:app --host 127.0.0.1 --port 8000
 ```
 
-In another terminal, with **the same environment**, run `uv run python -m sonaris.worker`. Open <http://127.0.0.1:8000/> to use the built React dashboard. For frontend changes, run `npm run dev --prefix dashboard` and open <http://127.0.0.1:5173/> while FastAPI runs on port 8000; Vite proxies `/v1` and `/health` locally. The production-style `/` route serves only the compiled `dashboard/dist/`, so rebuild after UI changes. Both servers bind to loopback; do not expose them without authentication, abuse limits, upload isolation and a privacy review.
+In **another terminal**, repeat the two `export SONARIS_...` lines above and start the worker:
+
+```sh
+uv run python -m sonaris.worker
+```
+
+Open <http://127.0.0.1:8000/>. The API serves the compiled React dashboard from `dashboard/dist/`; rebuild after UI changes. For frontend development, keep the API running, run `npm run dev --prefix dashboard` in a third terminal and open <http://127.0.0.1:5173/>. Vite proxies `/v1` and `/health` to port 8000. Both servers bind to loopback; this is **not** an authenticated public service.
+
+### Use the dashboard
+
+1. **Add catalogue tracks first.** Follow [Approve and register catalogue data](#approve-and-register-catalogue-data); leave the worker running until it analyzes the registered tracks. Check `uv run python -m sonaris.cli list-tracks` or the **Catalogue** view for their readiness.
+2. Select **Start** → **Reference**. Upload a decodable WAV, FLAC or OGG (up to 100 MiB and 15 minutes by default). MP3 and MP4 are not accepted.
+3. In **Sound**, select one or more aspects; all ten are initially selected with equal weights. Open **Adjust aspect weights** if, for example, drums should matter more. If you request *only* drums or vocals, enable Demucs and index the catalogue with it first; otherwise the app reports the unavailable reference aspect instead of guessing.
+4. In **Review**, leave **Optional catalogue enrollment** off for an ordinary search. To retain your uploaded recording, you must first approve its **exact file** with matching rights and owner IDs; the checkbox alone does not grant permission. Select **Analyze reference** and wait for the separate worker to finish.
+5. Read the ranked results: **Match score** is audio similarity, **Coverage** is how much of your chosen sound was compared, and **Compared aspects** shows what contributed. You may get fewer than five matches if the catalogue has fewer eligible, comparable tracks. Use **Like/Dislike** for explicit local-profile feedback; it does not retrain live ranking. **Catalogue** lets you inspect track analysis; **Profile** shows or resets feedback for a profile ID.
+
+Without approved enrollment, upload objects are cleaned after the job; interrupted jobs may need expiry cleanup. Search happens **before** an approved contribution is added to the catalogue, so that upload cannot recommend itself in the same request. The local catalogue, database and downloaded model cache live on your machine by default—not in this Git repository.
+
+If you see **No approved tracks yet**, register reviewed recordings and let the worker analyze them. If a search has **no eligible matches**, check catalogue readiness and try other aspects or a different recording. For a **drum-only or vocal-only** search, enable the separator and refresh existing analyses as described below. If a job stays pending, confirm that the API and worker are running with the same database and object-root exports.
 
 ### Optional Demucs separation
 
-The default worker does not install or run Demucs. To enable estimated drum and vocal stems, start the worker with the optional dependency and explicit configuration:
+The default worker does not install or run Demucs. To enable estimated drum and vocal stems (and a better-separated bass input), start the worker with the optional dependency and explicit configuration:
 
 ```sh
 export SONARIS_SEPARATOR=demucs
@@ -185,4 +238,14 @@ In SQLite mode, use the same `SONARIS_LOCAL_OBJECT_ROOT` as the API and worker. 
 
 Before using a remote bucket: enforce private access and least-privilege credentials for only the needed object prefixes, enable server-side encryption, set a lifecycle expiry for `queries/`, review retention and transfer pricing in the chosen region, and keep credentials and rights evidence out of Git. These are operator responsibilities, **not** settings the local Compose file proves for cloud S3. Public deployment still needs authentication, abuse limits and privacy review. Measure p50/p95 and scratch/transfer usage with a separately permitted fixture before claiming release readiness.
 
-Run focused checks with `uv run pytest -q tests/test_manifest_export.py tests/test_benchmark.py tests/test_calibration.py tests/test_evaluation.py tests/test_training.py tests/test_retrieval.py tests/test_api.py`, `uv run ruff check src tests`, `npm test --prefix dashboard` and `npm run build --prefix dashboard`. UI component tests use mocked API responses; run a browser-level upload flow against the real API and worker before claiming end-to-end behavior. Tests use numeric, nonmusical local audio signals only. See [plan.md](plan.md) for milestones and [Music_Intelligence_Engine_Specification.md](Music_Intelligence_Engine_Specification.md) for behavior and permission details.
+## Check your setup
+
+```sh
+uv run pytest -q tests/test_manifest_export.py tests/test_benchmark.py tests/test_calibration.py \
+  tests/test_evaluation.py tests/test_training.py tests/test_retrieval.py tests/test_api.py
+uv run ruff check src tests
+npm test --prefix dashboard
+npm run build --prefix dashboard
+```
+
+Dashboard component tests mock API responses. To validate a real recommendation, you need permitted catalogue audio, a running API and worker, and a browser-level upload; numeric test signals only show that the code runs, not that the matches are good. See [plan.md](plan.md) for milestones and [Music_Intelligence_Engine_Specification.md](Music_Intelligence_Engine_Specification.md) for permission and behavior details.
