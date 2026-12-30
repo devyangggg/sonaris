@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
@@ -17,6 +18,13 @@ function mount() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("does not move focus into the wizard when it first opens", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<StrictMode><QueryClientProvider client={client}><App /></QueryClientProvider></StrictMode>);
+  expect(document.activeElement).not.toBe(screen.getByRole("main"));
+  expect(document.activeElement).not.toBe(screen.getByRole("heading", { name: "Choose a reference" }));
 });
 
 test("uploads a chosen aspect, shows only five ranked matches and stores feedback", async () => {
@@ -44,10 +52,13 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   vi.stubGlobal("crypto", { randomUUID: () => "feedback-1" });
   mount();
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Clear all" }));
-  await user.click(screen.getByLabelText("drums"));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  expect(screen.queryByRole("heading", { name: /Start with a song/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByRole("checkbox", { name: "drums" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   await user.click(screen.getByText("Optional catalogue enrollment"));
   await user.click(screen.getByLabelText("Request enrollment"));
   await user.type(screen.getByLabelText("Approved rights record ID"), "approved-r1");
@@ -66,8 +77,6 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   expect(screen.getByText(/Enrollment: enrolled/)).toBeTruthy();
   expect(screen.getByText(/Training permitted: no/)).toBeTruthy();
 
-  const catalogueRequest = fetchMock.mock.calls.find(([path]) => path.startsWith("/v1/tracks?"));
-  expect(new URL(String(catalogueRequest![0]), "http://localhost").searchParams.get("limit")).toBe("8");
   const upload = fetchMock.mock.calls.find(([path, init]) => path === "/v1/search/jobs" && init?.method === "POST");
   expect(upload).toBeDefined();
   const body = upload![1]!.body as FormData;
@@ -79,9 +88,77 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
 
   await user.click(within(results as HTMLElement).getAllByRole("button", { name: "Like" })[0]);
   await screen.findByRole("button", { name: "Liked ✓" });
+  await user.click(screen.getByRole("button", { name: "Profile" }));
   await user.click(screen.getByRole("button", { name: "View profile" }));
   await waitFor(() => expect(screen.getByText("1 feedback event")).toBeTruthy());
   expect(screen.getByText("Liked: 1")).toBeTruthy();
+});
+
+test("requires a reference before continuing", async () => {
+  mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Choose what matters" })).toBeNull();
+});
+
+test("back and view navigation preserve the draft without changing the URL", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  mount();
+  const user = userEvent.setup();
+  const url = window.location.href;
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "draft.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByRole("checkbox", { name: "drums" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect((screen.getByRole("checkbox", { name: "drums" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(within(document.querySelector(".step-pane:not([hidden])") as HTMLElement).getByText(/draft\.wav/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Catalogue" }));
+  await screen.findByText(/No approved tracks yet/);
+  await user.click(screen.getByRole("button", { name: "Discover" }));
+  expect(within(document.querySelector(".step-pane:not([hidden])") as HTMLElement).getByText(/draft\.wav/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  expect((screen.getByRole("checkbox", { name: "drums" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Profile" }));
+  await user.click(screen.getByRole("button", { name: "Discover" }));
+  expect((screen.getByRole("checkbox", { name: "drums" }) as HTMLInputElement).checked).toBe(true);
+  expect(window.location.href).toBe(url);
+});
+
+test("edit search preserves the selection and new search resets the draft", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/v1/search/jobs") return response({ job_id: "q1" }, 202);
+    if (path === "/v1/search/jobs/q1") return response({ job_id: "q1", status: "completed", results: [] });
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  mount();
+  const user = userEvent.setup();
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "draft.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByRole("checkbox", { name: "drums" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
+  await user.click(screen.getByRole("button", { name: "Analyze reference" }));
+  await screen.findByText(/No eligible comparable matches/);
+  await user.click(screen.getByRole("button", { name: "Edit search" }));
+  expect(screen.getByRole("heading", { name: "Review your search" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect((screen.getByRole("checkbox", { name: "drums" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Review search" }));
+  await user.click(screen.getByRole("button", { name: "Analyze reference" }));
+  await screen.findByText(/No eligible comparable matches/);
+  await user.click(screen.getByRole("button", { name: "New search" }));
+  expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
+  expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(0);
+  expect(screen.queryByText(/draft\.wav/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  expect(screen.queryByRole("heading", { name: "Choose what matters" })).toBeNull();
 });
 
 test("refuses an all-zero selection before sending an upload", async () => {
@@ -94,12 +171,13 @@ test("refuses an all-zero selection before sending an upload", async () => {
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByText("Adjust aspect weights"));
   for (const input of document.querySelectorAll<HTMLInputElement>(".weight-grid input[type=number]")) {
     await user.clear(input);
     await user.type(input, "0");
   }
-  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   expect(screen.getByRole("alert").textContent).toContain("positive weight");
   expect(fetchMock.mock.calls.every(([path]) => path !== "/v1/search/jobs")).toBe(true);
 });
@@ -113,13 +191,15 @@ test("validates aspect selection and enrollment details before upload", async ()
   mount();
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Clear all" }));
-  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   expect(screen.getByRole("alert").textContent).toContain("Select at least one aspect");
   await user.click(screen.getByRole("button", { name: "Select all" }));
   expect(screen.queryByRole("alert")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Clear all" }));
-  await user.click(screen.getByLabelText("drums"));
+  await user.click(screen.getByRole("checkbox", { name: "drums" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   await user.click(screen.getByText("Optional catalogue enrollment"));
   await user.click(screen.getByLabelText("Request enrollment"));
   await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
@@ -136,6 +216,8 @@ test("shows pending progress and a single upload error", async () => {
   mount();
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
   expect(screen.getByText("Uploading reference…", { selector: "#job-status" })).toBeTruthy();
   expect(screen.getByRole("progressbar").getAttribute("value")).toBeNull();
@@ -153,6 +235,8 @@ test("reports failed analysis as an actionable error", async () => {
   mount();
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("No usable drums");
@@ -169,9 +253,11 @@ test("shows catalogue and profile loading before their empty states", async () =
     throw new Error(`Unexpected request ${path}`);
   }));
   mount();
+  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
   expect(screen.getByText("Loading catalogue…")).toBeTruthy();
   catalogueGate.resolve(response({ tracks: [], next_cursor: null }));
   await screen.findByText(/No approved tracks yet/);
+  await userEvent.click(screen.getByRole("button", { name: "Profile" }));
   await userEvent.click(screen.getByRole("button", { name: "View profile" }));
   expect(screen.getByText("Loading profile…")).toBeTruthy();
   profileGate.resolve(response({ profile_id: "local", observation_count: 0, events: [] }));
@@ -187,6 +273,8 @@ test("shows empty results without a top-five label", async () => {
   mount();
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Review search" }));
   await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
   await screen.findByText(/No eligible comparable matches/);
   expect(screen.queryByText(/Showing the five highest-scoring matches/)).toBeNull();
@@ -206,30 +294,37 @@ test("shows catalogue analysis and profile summaries without repeated IDs", asyn
   }));
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Catalogue" }));
   await screen.findByText("Example");
   expect(document.querySelector(".track-row")?.textContent).not.toContain("track-secret-id");
   await user.click(screen.getByRole("button", { name: "Explore" }));
   await screen.findByText("drums · ready");
   expect(screen.getByText(/Duration: 120 seconds/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Profile" }));
   await user.click(screen.getByRole("button", { name: "View profile" }));
   await screen.findByText("No feedback recorded for this profile.");
   expect(screen.getByText("0 feedback events")).toBeTruthy();
 });
 
 test("reports catalogue search emptiness and profile reset", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
     if (path === "/v1/profiles/local" && init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path === "/v1/profiles/local") return response({ profile_id: "local", observation_count: 0, events: [] });
     throw new Error(`Unexpected request ${path}`);
-  }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("confirm", () => true);
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Catalogue" }));
   await screen.findByText(/No approved tracks yet/);
+  const catalogueRequest = fetchMock.mock.calls.find(([path]) => path.startsWith("/v1/tracks?"));
+  expect(new URL(String(catalogueRequest![0]), "http://localhost").searchParams.get("limit")).toBe("8");
   await user.type(screen.getByLabelText("Search catalogue"), "missing");
   await user.click(within(document.querySelector("#catalogue") as HTMLElement).getByRole("button", { name: "Search" }));
   await screen.findByText(/No tracks match this search/);
+  await user.click(screen.getByRole("button", { name: "Profile" }));
   await user.click(screen.getByRole("button", { name: "View profile" }));
   await screen.findByText("0 feedback events");
   await user.click(screen.getByRole("button", { name: "Reset profile" }));
@@ -246,6 +341,7 @@ test("only offers reset for the viewed profile", async () => {
   vi.stubGlobal("fetch", fetchMock);
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Profile" }));
   const reset = screen.getByRole("button", { name: "Reset profile" }) as HTMLButtonElement;
   expect(reset.disabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "View profile" }));
@@ -265,8 +361,11 @@ test("catalogue and profile errors offer a retry path", async () => {
     throw new Error(`Unexpected request ${path}`);
   }));
   mount();
+  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
   await screen.findByText(/Catalogue unavailable: Catalogue offline/);
+  await userEvent.click(screen.getByRole("button", { name: "Profile" }));
   await userEvent.click(screen.getByRole("button", { name: "View profile" }));
   await screen.findByText(/Profile unavailable: Profile offline/);
+  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
   expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
 });
