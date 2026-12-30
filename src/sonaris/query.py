@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 import time
 
 from .domain import SearchOptions
-from .retrieval import rank
 
 
 log = logging.getLogger(__name__)
@@ -108,8 +107,8 @@ def process_job(repository, store, analyzer, job: dict) -> None:
             check_cancelled(repository, job_id)
             repository.update_job(job_id, {"stage": "ranking", "progress": 0.7}, lease_token=lease_token)
             try:
-                hits = rank(analysis, repository.list_candidates(), options_from_dict(job["options"]),
-                            exclude_sha256=analysis.sha256)
+                hits = repository.search(analysis, options_from_dict(job["options"]),
+                                         exclude_sha256=analysis.sha256)
             except ValueError as exc:
                 terminal["error"] = {"code": "no_comparable_aspects", "message": str(exc)}
                 return

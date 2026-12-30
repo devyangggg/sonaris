@@ -19,7 +19,12 @@ from sonaris.domain import (
     Candidate,
     Permissions,
     RightsRecord,
+    SearchHit,
+    SearchOptions,
+    TOP_RESULTS,
 )
+from sonaris.ann import ApproximateIndex
+from sonaris.retrieval import rank
 from sonaris.storage import LocalObjectStore, ObjectStore
 
 
@@ -39,6 +44,8 @@ class CatalogRepository:
         self.database_url = database_url
         self.sqlite = database_url.startswith("sqlite:")
         self._lock = threading.RLock()
+        self._index = None
+        self._index_revision = None
         if self.sqlite:
             path = database_url.removeprefix("sqlite:///")
             if path == database_url:
@@ -94,6 +101,7 @@ class CatalogRepository:
             if not self.sqlite:
                 self._execute("CREATE EXTENSION IF NOT EXISTS vector")
             for statement in [
+                "CREATE TABLE IF NOT EXISTS catalogue_revision (id INTEGER PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS rights (rights_id TEXT PRIMARY KEY, data TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS assets (sha256 TEXT PRIMARY KEY, object_key TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS tracks (track_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL REFERENCES assets(sha256), rights_id TEXT NOT NULL REFERENCES rights(rights_id), title TEXT NOT NULL, artist TEXT NOT NULL, UNIQUE(sha256, rights_id))",
@@ -106,6 +114,7 @@ class CatalogRepository:
                 "CREATE TABLE IF NOT EXISTS feedback (profile_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, track_id TEXT NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE, data TEXT NOT NULL, PRIMARY KEY(profile_id, idempotency_key))",
             ]:
                 self._execute(statement)
+            self._execute("INSERT INTO catalogue_revision(id,revision) VALUES (1,0) ON CONFLICT(id) DO NOTHING")
         self.reconcile_objects()
         self.reconcile_query_objects()
 
@@ -153,6 +162,7 @@ class CatalogRepository:
             raise ValueError("rights verification and permissions must be booleans")
         with self._transaction():
             self._execute("INSERT INTO rights(rights_id,data) VALUES (?,?) ON CONFLICT(rights_id) DO UPDATE SET data=excluded.data", (rights.rights_id, _json(asdict(rights))))
+            self._bump_revision()
 
     def get_rights(self, rights_id: str) -> RightsRecord | None:
         with self._lock:
@@ -247,6 +257,9 @@ class CatalogRepository:
                     self.object_store.delete(key)
                 raise
 
+    def _bump_revision(self):
+        self._execute("UPDATE catalogue_revision SET revision=revision+1 WHERE id=1")
+
     def _save_analysis(self, track_id, analysis):
         track = self._execute("SELECT sha256 FROM tracks WHERE track_id=?", (track_id,)).fetchone()
         if not track:
@@ -259,6 +272,7 @@ class CatalogRepository:
         for aspect, feature in analysis.features.items():
             if feature.vector is not None:
                 self._execute("INSERT INTO embeddings VALUES (?,?,?,?,?)", (track_id, analysis.version, aspect, feature.version, _json(feature.vector)))
+        self._bump_revision()
 
     def save_analysis(self, track_id: str, analysis: Analysis, *, job_id: str | None = None, lease_token: str | None = None, expected_analysis: Analysis | None = None):
         with self._transaction():
@@ -305,6 +319,36 @@ class CatalogRepository:
             ids = [row["track_id"] for row in self._execute("SELECT track_id FROM tracks ORDER BY track_id").fetchall()]
         return [candidate for track_id in ids if (candidate := self.get_candidate(track_id)) is not None]
 
+    def search(self, reference: Analysis, options: SearchOptions, *, exclude_sha256: str | None = None, exclude_track_id: str | None = None) -> list[SearchHit]:
+        # Validate even when the index has no comparable entries.
+        rank(reference, (), options, exclude_sha256=exclude_sha256, exclude_track_id=exclude_track_id)
+        if any(key != "exclude_same_recording" for key in (options.filters or {})):
+            return rank(reference, self.list_candidates(), options, exclude_sha256=exclude_sha256, exclude_track_id=exclude_track_id)
+
+        with self._lock:
+            while True:
+                revision = self._execute("SELECT revision FROM catalogue_revision WHERE id=1").fetchone()["revision"]
+                if self._index is not None and revision == self._index_revision:
+                    index = self._index
+                    break
+                index = ApproximateIndex(self.list_candidates())
+                current = self._execute("SELECT revision FROM catalogue_revision WHERE id=1").fetchone()["revision"]
+                if current == revision:
+                    self._index = index
+                    self._index_revision = revision
+                    break
+
+        candidates = {}
+        k = 40
+        while True:
+            for track_id in index.search(reference, options, k) - candidates.keys():
+                candidates[track_id] = self.get_candidate(track_id)
+            hits = rank(reference, (candidate for candidate in candidates.values() if candidate is not None), options,
+                        exclude_sha256=exclude_sha256, exclude_track_id=exclude_track_id)
+            if len(hits) >= TOP_RESULTS or k >= index.max_k:
+                return hits
+            k *= 2
+
     def get_track(self, track_id: str) -> dict | None:
         with self._lock:
             row = self._execute("SELECT t.*, r.data AS rights_data, (SELECT 1 FROM analyses a WHERE a.track_id=t.track_id AND a.version=?) AS analyzed, (SELECT status FROM analysis_jobs j WHERE j.track_id=t.track_id AND j.version=? AND j.status IN ('queued','processing','failed') ORDER BY CASE status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, id DESC LIMIT 1) AS job_status FROM tracks t JOIN rights r ON r.rights_id=t.rights_id WHERE t.track_id=?", (ANALYSIS_VERSION, ANALYSIS_VERSION, track_id)).fetchone()
@@ -330,6 +374,7 @@ class CatalogRepository:
             if not row:
                 return
             self._execute("DELETE FROM tracks WHERE track_id=?", (track_id,))
+            self._bump_revision()
             if not self._execute("SELECT track_id FROM tracks WHERE sha256=? LIMIT 1", (row["sha256"],)).fetchone():
                 asset = self._execute("SELECT object_key FROM assets WHERE sha256=?", (row["sha256"],)).fetchone()
                 self.object_store.delete(asset["object_key"])

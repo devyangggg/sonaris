@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from sonaris.catalogue import CatalogRepository
-from sonaris.domain import ANALYSIS_VERSION, Analysis, AspectFeature, Permissions, RightsRecord
+from sonaris.domain import ANALYSIS_VERSION, Analysis, AspectFeature, Permissions, RightsRecord, SearchOptions
 from sonaris.storage import LocalObjectStore
 
 
@@ -39,6 +39,90 @@ def setup_catalogue(tmp_path):
 
 def register(repo, path, analysis, rights_id="right-a", owner="owner"):
     return repo.register_file(path, rights_id=rights_id, title="Title", artist="Artist", owner_id=owner, analysis=analysis)
+
+
+def test_ann_backfills_duplicates_and_metadata_filter_is_exhaustive(setup_catalogue, tmp_path, monkeypatch):
+    from sonaris.ann import ApproximateIndex
+
+    repo, _, path, analysis, rights, _ = setup_catalogue
+    reference = replace(analysis, sha256="reference")
+    options = SearchOptions(aspects=("rhythm",), filters={"exclude_same_recording": True})
+    calls = []
+    original = ApproximateIndex.search
+
+    def observed(index, reference, options, limit):
+        calls.append(limit)
+        return original(index, reference, options, limit)
+
+    monkeypatch.setattr(ApproximateIndex, "search", observed)
+    for i in range(45):
+        right = replace(rights, rights_id=f"duplicate-{i}")
+        repo.approve_rights(right)
+        register(repo, path, analysis, right.rights_id)
+    unique_ids = []
+    for i in range(5):
+        source = tmp_path / f"unique-{i}"
+        source.write_bytes(f"unique-{i}".encode())
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        feature = replace(analysis.features["rhythm"], vector=(0.0, 1.0))
+        candidate = replace(analysis, sha256=digest, features={"rhythm": feature})
+        unique_ids.append(register(repo, source, candidate, "duplicate-0"))
+
+    hits = repo.search(reference, options)
+    assert calls == [40, 80]
+    assert len(hits) == 5
+    assert len({hit.track_id for hit in hits} & set(unique_ids)) == 4
+
+    calls.clear()
+    filtered = repo.search(reference, SearchOptions(aspects=("rhythm",), filters={"track_id": unique_ids[0]}))
+    assert [hit.track_id for hit in filtered] == [unique_ids[0]]
+    assert calls == []
+
+
+def test_ann_rebuilds_across_repository_instances_and_deletion(setup_catalogue):
+    repo, store, path, analysis, rights, url = setup_catalogue
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+    other = CatalogRepository(url, object_store=store)
+    reference = replace(analysis, sha256="reference")
+    options = SearchOptions(aspects=("rhythm",))
+    assert repo.search(reference, options)[0].score == pytest.approx(1)
+
+    feature = replace(analysis.features["rhythm"], vector=(-0.6, -0.8))
+    other.save_analysis(track_id, replace(analysis, features={"rhythm": feature}))
+    assert repo.search(reference, options)[0].score == pytest.approx(0)
+
+    other.approve_rights(replace(rights, verified=False))
+    assert repo.search(reference, options) == []
+    other.approve_rights(rights)
+    assert [hit.track_id for hit in repo.search(reference, options)] == [track_id]
+    other.delete_track(track_id)
+    assert repo.search(reference, options) == []
+
+    new_path = path.with_name("new-synthetic-input")
+    new_path.write_bytes(b"another synthetic nonmusical recording")
+    new_digest = hashlib.sha256(new_path.read_bytes()).hexdigest()
+    new_id = register(other, new_path, replace(analysis, sha256=new_digest))
+    assert [hit.track_id for hit in repo.search(reference, options)] == [new_id]
+
+
+def test_ann_preserves_missing_aspect_validation(setup_catalogue):
+    repo, _, _, analysis, _, _ = setup_catalogue
+    with pytest.raises(ValueError, match="no available selected aspect"):
+        repo.search(analysis, SearchOptions(aspects=("melody",)))
+    assert repo.search(analysis, SearchOptions(aspects=("rhythm", "melody"))) == []
+
+
+def test_ann_initializes_for_an_existing_catalogue(setup_catalogue):
+    repo, store, path, analysis, rights, url = setup_catalogue
+    repo.approve_rights(rights)
+    track_id = register(repo, path, analysis)
+    repo._execute("DROP TABLE catalogue_revision")
+
+    restarted = CatalogRepository(url, object_store=store)
+    restarted.init_schema()
+    reference = replace(analysis, sha256="reference")
+    assert [hit.track_id for hit in restarted.search(reference, SearchOptions(aspects=("rhythm",)))] == [track_id]
 
 
 def test_configured_local_root_requires_matching_database(tmp_path, monkeypatch):

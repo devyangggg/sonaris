@@ -22,7 +22,6 @@ from pydantic import BaseModel
 
 from .domain import ANALYSIS_VERSION, ASPECTS
 from .query import authorized, options_from_dict, serialize_results
-from .retrieval import rank
 
 
 class SearchRequest(BaseModel):
@@ -247,8 +246,8 @@ def create_app(repository=None, store=None, settings=None, *, local_only: bool =
         repo, _, _ = services()
         try:
             data = _options({k: v for k, v in body.model_dump(exclude={"track_id"}).items() if v is not None})
-            hits = rank(c.analysis, repo.list_candidates(), options_from_dict(data),
-                        exclude_sha256=c.sha256, exclude_track_id=c.track_id)
+            hits = repo.search(c.analysis, options_from_dict(data),
+                               exclude_sha256=c.sha256, exclude_track_id=c.track_id)
         except ValueError as exc:
             raise HTTPException(422, {"code": "invalid_query", "message": str(exc)}) from exc
         return {"results": serialize_results(hits), "score_semantics": "normalized_model_similarity_not_probability"}

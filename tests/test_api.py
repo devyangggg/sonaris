@@ -162,9 +162,17 @@ def test_indexed_search_deduplicates_recordings_and_backfills(setup):
     )
 
 
-def test_excerpt_upload_excludes_full_recording_and_cleans_up(setup):
+def test_excerpt_upload_excludes_full_recording_and_cleans_up(setup, monkeypatch):
     root, repo, store, client = setup
     analyzer = Analyzer()
+    searches = []
+    search = repo.search
+
+    def observed_search(reference, options, **kwargs):
+        searches.append(kwargs)
+        return search(reference, options, **kwargs)
+
+    monkeypatch.setattr(repo, "search", observed_search)
     rng = np.random.default_rng(83)
     original = (rng.normal(0, .1, 22050 * 7)).astype("float32")
     track_ids = []
@@ -188,6 +196,9 @@ def test_excerpt_upload_excludes_full_recording_and_cleans_up(setup):
     job = client.get(f"/v1/search/jobs/{job_id}").json()
     assert job["status"] == "completed"
     assert [hit["track_id"] for hit in job["results"]] == [track_ids[1]]
+    assert len(searches) == 2
+    assert searches[0]["exclude_track_id"] == track_ids[0]
+    assert "exclude_sha256" in searches[1]
     assert not list((store.root / "queries").rglob("audio"))
 
 

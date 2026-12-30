@@ -11,17 +11,17 @@ Think of Sonaris as a comparison desk: it makes the same kind of sound notes for
 ```text
 Approved recordings -> rights check -> background worker -> whole-song features -> catalogue
                                                                     |
-Your WAV/FLAC/OGG -> local API -> background worker -> features -> weighted comparison
-                                                           -> up to five ranked tracks
+Your WAV/FLAC/OGG -> local API -> worker -> features -> approximate neighbour shortlist
+                                                -> exact weighted scoring -> up to five matches
 ```
 
 1. An administrator registers recordings with independently reviewed storage, analysis and recommendation permissions. A worker analyzes each **whole song ahead of searches** and stores its feature vectors; tracks can be reindexed when analysis changes.
 2. You upload a reference recording. The worker analyzes it on the spot with the same method; its audio is normally temporary.
-3. You select aspects such as rhythm or harmony and can adjust their relative weights. Sonaris compares only aspects available for **both** songs. It ranks the eligible catalogue by weighted audio similarity, removes known duplicate recordings, and returns up to five results. **Coverage** tells you how much of your selected sound could actually be compared.
+3. You select aspects such as rhythm or harmony and can adjust their relative weights. A per-aspect approximate nearest-neighbour index shortlists eligible tracks; Sonaris then computes the existing weighted scores **exactly on that shortlist**, applying permissions, exclusions and duplicate checks. It expands the shortlist if fewer than five distinct results survive. Only aspects available for **both** songs contribute; **Coverage** tells you how much of your selected sound could actually be compared.
 
 The ten selectable aspects are **rhythm, drums, bass, melody, harmony, vocals, lyrics, production, structure and overall**. They are not ten isolated stems. Most use signal measurements from the complete mix: melody and bass can only be *proxies* for those parts; structure is summarized over the whole recording, not matched by section. With the optional pretrained Demucs separator, the worker can estimate drum, bass and vocal stems. Drums and vocals are unavailable without a usable stem; bass otherwise uses a low-frequency mix proxy. Silence, a missing stem or insufficient input can make other aspects unavailable too. Lyrics are **not transcribed from audio**: only separately supplied, authorized text can be analyzed through the API, and the normal dashboard upload does not collect lyrics. No rhyme analysis is implemented.
 
-A match score expresses similarity between comparable audio features, **not** a likelihood you will enjoy a track or a validated improvement over another recommender. Coverage falls when the requested aspects cannot be compared. Exact matching recordings and confidently detected shared recordings or excerpts are excluded; covers, remixes and every same-artist track are **not** guaranteed to be excluded.
+A match score expresses similarity between comparable audio features, **not** a likelihood you will enjoy a track or a validated improvement over another recommender. Coverage falls when the requested aspects cannot be compared. The index makes retrieval approximate: the returned five are ordered by their exact computed scores, but the shortlist can miss a globally higher-scoring song. Exact matching recordings and confidently detected shared recordings or excerpts are excluded; covers, remixes and every same-artist track are **not** guaranteed to be excluded.
 
 ## What this project uses
 
@@ -30,13 +30,16 @@ A match score expresses similarity between comparable audio features, **not** a 
 | Dashboard | React 19, TypeScript, Vite 7, TanStack Query | Step-by-step upload, job polling, catalogue browsing and feedback |
 | API and background jobs | Python 3.11+, FastAPI, Uvicorn, SQLAlchemy | Accepts local requests, stores jobs and rights records; a separate worker analyzes audio |
 | Audio analysis | SoundFile, NumPy, SciPy | Decodes WAV/FLAC/OGG and calculates deterministic whole-song signal features |
+| Nearest-neighbour lookup | SciPy `cKDTree` (already installed) | Keeps an in-memory index for each compatible aspect/vector version; uses approximate queries to shortlist candidates before exact weighted scoring |
 | Optional stem separation | Pretrained Demucs (`htdemucs`) and PyTorch | Estimates drums, bass and vocals when explicitly enabled; first use may download its checkpoint |
 | Data | SQLite + private local files by default; optional PostgreSQL/pgvector + S3-compatible storage (MinIO locally) | Holds catalogue metadata, features and original recordings |
 | Offline research | Evaluation, calibration and optional training CLIs | Tests quality with permitted recordings and human judgments; the optional trainer does **not** change live ranking automatically |
 
-The main code path is [the React app](dashboard/src/App.tsx) and [search form](dashboard/src/components/SearchForm.tsx) → [FastAPI](src/sonaris/api.py) → [worker](src/sonaris/worker.py) → [analyzer](src/sonaris/analyzer.py) and [features](src/sonaris/features.py) → [ranking](src/sonaris/retrieval.py). [CLI commands](src/sonaris/cli.py) and [catalogue storage](src/sonaris/catalogue.py) prepare the searchable tracks.
+The main code path is [the React app](dashboard/src/App.tsx) and [search form](dashboard/src/components/SearchForm.tsx) → [FastAPI](src/sonaris/api.py) → [worker](src/sonaris/worker.py) → [analyzer](src/sonaris/analyzer.py) and [features](src/sonaris/features.py) → [ANN shortlist](src/sonaris/ann.py) and [ranking](src/sonaris/retrieval.py). [CLI commands](src/sonaris/cli.py) and [catalogue storage](src/sonaris/catalogue.py) prepare the searchable tracks.
 
 **Did we train a recommendation model?** No custom trained model or weights are shipped or used in live searches. Default ranking uses deterministic audio features and cosine similarity. Demucs, if enabled, is **pretrained by its upstream authors**; its checkpoint is downloaded to your local cache, not committed here. An optional rhythm/drum training experiment exists but requires separately training-permitted, labeled data and is not the deployed ranker. A `model_training` rights flag grants permission; it does not mean training has happened.
+
+**Index lifecycle:** The API and worker each build their own in-memory `cKDTree` indexes on the first search. Catalogue analysis, track deletion or rights changes increment a database revision, so each process rebuilds on its next search. No separate vector server, model training or index file is required. Searches with restrictive metadata filters use exhaustive ranking to avoid losing filtered tracks in the shortlist. Approximation helps only when the catalogue is large enough; measure shortlist recall against exhaustive ranking before claiming speed or recommendation-quality gains.
 
 ## Local setup (recommended: SQLite + private local objects)
 
@@ -223,7 +226,7 @@ uv run python -m sonaris.benchmark --database-url "$SONARIS_DATABASE_URL" \
   --calibration /private/calibration.json --output /private/report.json
 ```
 
-`benchmark` compares B0 (pooled DSP), B2 (selected whole-song aspects), and optionally B1 only if `--mix-vectors` supplies a licensed frozen encoder's vectors, model ID, version and license for **every** selected track. Without B1 inputs it reports B1 unavailable; without a validation-improving calibration artifact it keeps B2 unchanged. Calibrated scoring is an offline, opt-in comparison on the held-out test split, not an automatically deployed ranker. `--measured-latencies` may supply **observed** `queue` and `upload_analysis` second arrays; otherwise those stages are reported as not measured. Retrieval timing is measured by the benchmark itself. The optional B3 rhythm/drum trainer in `sonaris.training` remains separate and is not activated without legitimate training labels and validation evidence. No result here claims recommendation quality before a real held-out study.
+`benchmark` compares B0 (pooled DSP), B2 (selected whole-song aspects), and optionally B1 only if `--mix-vectors` supplies a licensed frozen encoder's vectors, model ID, version and license for **every** selected track. Without B1 inputs it reports B1 unavailable; without a validation-improving calibration artifact it keeps B2 unchanged. Calibrated scoring is an offline, opt-in comparison on the held-out test split, not an automatically deployed ranker. `--measured-latencies` may supply **observed** `queue` and `upload_analysis` second arrays; otherwise those stages are reported as not measured. Retrieval timing is measured by the benchmark itself. The benchmark's exhaustive baselines do not measure ANN shortlist recall; compare indexed and exhaustive results separately before claiming equivalent ranking quality. The optional B3 rhythm/drum trainer in `sonaris.training` remains separate and is not activated without legitimate training labels and validation evidence. No result here claims recommendation quality before a real held-out study.
 
 ## Operational inventory and release limits
 
