@@ -20,10 +20,64 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("does not move focus into the wizard when it first opens", () => {
+test("landing shows only the entry choices and does not fetch the catalogue", async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  mount();
+  expect(screen.getByRole("heading", { level: 1, name: "Start with a song. Find your next one." })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "See catalogue" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Choose a reference" })).toBeNull();
+  expect(screen.queryByLabelText("Reference audio")).toBeNull();
+  expect(screen.queryByLabelText("Search catalogue")).toBeNull();
+  expect(screen.queryByLabelText("Profile ID")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Discover" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Catalogue" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Profile" })).toBeNull();
+  expect(screen.queryByRole("contentinfo")).toBeNull();
+  expect(fetchMock).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Start" }));
+  expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
+  expect(screen.getByLabelText("Reference audio")).toBeTruthy();
+});
+
+test("catalogue entry and Discover navigation stay on the same URL", async () => {
+  const fetchMock = vi.fn(async () => response({ tracks: [], next_cursor: null }));
+  vi.stubGlobal("fetch", fetchMock);
+  mount();
+  const user = userEvent.setup();
+  const url = window.location.href;
+  await user.click(screen.getByRole("button", { name: "See catalogue" }));
+  await screen.findByText(/No approved tracks yet/);
+  expect(screen.getByLabelText("Search catalogue")).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalled();
+  expect(window.location.href).toBe(url);
+  await user.click(screen.getByRole("button", { name: "Discover" }));
+  expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
+  expect(window.location.href).toBe(url);
+});
+
+test("returning home through the brand preserves an unfinished search draft", async () => {
+  mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "draft.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Continue to sound" }));
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByRole("checkbox", { name: "drums" }));
+  await user.click(screen.getByRole("button", { name: /SONARIS/i }));
+  expect(screen.getByRole("heading", { level: 1, name: "Start with a song. Find your next one." })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Start" }));
+  expect((screen.getByRole("checkbox", { name: "drums" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(within(document.querySelector(".step-pane:not([hidden])") as HTMLElement).getByText(/draft\.wav/)).toBeTruthy();
+});
+
+test("does not move focus into the wizard when it first opens", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<StrictMode><QueryClientProvider client={client}><App /></QueryClientProvider></StrictMode>);
   expect(document.activeElement).not.toBe(screen.getByRole("main"));
+  await userEvent.click(screen.getByRole("button", { name: "Start" }));
   expect(document.activeElement).not.toBe(screen.getByRole("heading", { name: "Choose a reference" }));
 });
 
@@ -52,6 +106,7 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   vi.stubGlobal("crypto", { randomUUID: () => "feedback-1" });
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
@@ -97,6 +152,7 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
 test("requires a reference before continuing", async () => {
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Choose what matters" })).toBeNull();
@@ -110,6 +166,7 @@ test("back and view navigation preserve the draft without changing the URL", asy
   mount();
   const user = userEvent.setup();
   const url = window.location.href;
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "draft.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Clear all" }));
@@ -139,6 +196,7 @@ test("edit search preserves the selection and new search resets the draft", asyn
   }));
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "draft.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Clear all" }));
@@ -169,6 +227,7 @@ test("refuses an all-zero selection before sending an upload", async () => {
   vi.stubGlobal("fetch", fetchMock);
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
@@ -190,6 +249,7 @@ test("validates aspect selection and enrollment details before upload", async ()
   vi.stubGlobal("fetch", fetchMock);
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Clear all" }));
@@ -215,6 +275,7 @@ test("shows pending progress and a single upload error", async () => {
   }));
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Review search" }));
@@ -234,6 +295,7 @@ test("reports failed analysis as an actionable error", async () => {
   }));
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Review search" }));
@@ -253,7 +315,7 @@ test("shows catalogue and profile loading before their empty states", async () =
     throw new Error(`Unexpected request ${path}`);
   }));
   mount();
-  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
+  await userEvent.click(screen.getByRole("button", { name: "See catalogue" }));
   expect(screen.getByText("Loading catalogue…")).toBeTruthy();
   catalogueGate.resolve(response({ tracks: [], next_cursor: null }));
   await screen.findByText(/No approved tracks yet/);
@@ -272,6 +334,7 @@ test("shows empty results without a top-five label", async () => {
   }));
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
   await user.click(screen.getByRole("button", { name: "Continue to sound" }));
   await user.click(screen.getByRole("button", { name: "Review search" }));
@@ -294,7 +357,7 @@ test("shows catalogue analysis and profile summaries without repeated IDs", asyn
   }));
   mount();
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Catalogue" }));
+  await user.click(screen.getByRole("button", { name: "See catalogue" }));
   await screen.findByText("Example");
   expect(document.querySelector(".track-row")?.textContent).not.toContain("track-secret-id");
   await user.click(screen.getByRole("button", { name: "Explore" }));
@@ -317,7 +380,7 @@ test("reports catalogue search emptiness and profile reset", async () => {
   vi.stubGlobal("confirm", () => true);
   mount();
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Catalogue" }));
+  await user.click(screen.getByRole("button", { name: "See catalogue" }));
   await screen.findByText(/No approved tracks yet/);
   const catalogueRequest = fetchMock.mock.calls.find(([path]) => path.startsWith("/v1/tracks?"));
   expect(new URL(String(catalogueRequest![0]), "http://localhost").searchParams.get("limit")).toBe("8");
@@ -341,6 +404,7 @@ test("only offers reset for the viewed profile", async () => {
   vi.stubGlobal("fetch", fetchMock);
   mount();
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await user.click(screen.getByRole("button", { name: "Profile" }));
   const reset = screen.getByRole("button", { name: "Reset profile" }) as HTMLButtonElement;
   expect(reset.disabled).toBe(true);
@@ -361,7 +425,7 @@ test("catalogue and profile errors offer a retry path", async () => {
     throw new Error(`Unexpected request ${path}`);
   }));
   mount();
-  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
+  await userEvent.click(screen.getByRole("button", { name: "See catalogue" }));
   await screen.findByText(/Catalogue unavailable: Catalogue offline/);
   await userEvent.click(screen.getByRole("button", { name: "Profile" }));
   await userEvent.click(screen.getByRole("button", { name: "View profile" }));

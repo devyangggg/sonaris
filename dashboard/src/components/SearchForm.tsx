@@ -10,13 +10,12 @@ type Step = 0 | 1 | 2;
 
 interface Props {
   onSubmit: (submission: SearchSubmission) => void;
-  onStepChange: (step: Step) => void;
   pending: boolean;
 }
 
 const steps = ["Reference", "Sound", "Review"] as const;
 
-export function SearchForm({ onSubmit, onStepChange, pending }: Props) {
+export function SearchForm({ onSubmit, pending }: Props) {
   const [step, setStep] = useState<Step>(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousStep = useRef<Step>(0);
@@ -43,7 +42,6 @@ export function SearchForm({ onSubmit, onStepChange, pending }: Props) {
   function moveTo(next: Step) {
     setValidationError("");
     setStep(next);
-    onStepChange(next);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
