@@ -20,25 +20,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("landing shows only the entry choices and does not fetch the catalogue", async () => {
+test("landing offers both catalogue actions and a GitHub link without fetching tracks", async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
   mount();
   expect(screen.getByRole("heading", { level: 1, name: "Start with a song. Find your next one." })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "See catalogue" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Catalogue" })).toBeTruthy();
+  const github = screen.getByRole("link", { name: "GitHub" }) as HTMLAnchorElement;
+  expect(github.href).toBe("https://github.com/devyangggg/sonaris");
+  expect(github.target).toBe("_blank");
+  expect(github.rel).toContain("noopener");
+  const steps = screen.getByRole("list", { name: "How it works" });
+  expect(within(steps).getByText("Upload a song")).toBeTruthy();
+  expect(within(steps).getByText("Choose what matters")).toBeTruthy();
+  expect(within(steps).getByText("Explore up to five matches")).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Choose a reference" })).toBeNull();
   expect(screen.queryByLabelText("Reference audio")).toBeNull();
   expect(screen.queryByLabelText("Search catalogue")).toBeNull();
   expect(screen.queryByLabelText("Profile ID")).toBeNull();
   expect(screen.queryByRole("button", { name: "Discover" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Catalogue" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Profile" })).toBeNull();
   expect(screen.queryByRole("contentinfo")).toBeNull();
   expect(fetchMock).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
   expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
   expect(screen.getByLabelText("Reference audio")).toBeTruthy();
+});
+
+test("header Catalogue opens the same in-app browsing view", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => response({ tracks: [], next_cursor: null })));
+  mount();
+  const url = window.location.href;
+  await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
+  await screen.findByText(/No approved tracks yet/);
+  expect(window.location.href).toBe(url);
+  await userEvent.click(screen.getByRole("button", { name: "SONARIS" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Start with a song. Find your next one." })).toBeTruthy();
 });
 
 test("catalogue entry and Discover navigation stay on the same URL", async () => {

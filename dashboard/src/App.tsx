@@ -82,18 +82,22 @@ export function App() {
 
   const error = upload.isError ? errorMessage(upload.error) : job.isError ? errorMessage(job.error) : undefined;
   return <>
-    <header className="topbar"><div className="shell">
+    <header className="topbar"><div className={`shell${view === "home" ? " is-home" : ""}`}>
       {view === "home"
         ? <span className="brand">SONARIS</span>
         : <button className="brand" type="button" onClick={() => showView("home")}>SONARIS</button>}
-      {view !== "home" && <nav className="view-nav" aria-label="Main views">
-        {views.map((destination) => <button key={destination.id} type="button"
-          className={view === destination.id ? "active" : undefined}
-          aria-current={view === destination.id ? "page" : undefined}
-          onClick={() => showView(destination.id)}>
-          {destination.label}
-        </button>)}
-      </nav>}
+      <nav className="view-nav" aria-label="Main views">
+        {view === "home"
+          ? <button type="button" onClick={() => showView("catalogue")}>Catalogue</button>
+          : views.map((destination) => <button key={destination.id} type="button"
+            className={view === destination.id ? "active" : undefined}
+            aria-current={view === destination.id ? "page" : undefined}
+            onClick={() => showView(destination.id)}>
+            {destination.label}
+          </button>)}
+      </nav>
+      <a className="header-github" href="https://github.com/devyangggg/sonaris" target="_blank"
+        rel="noopener noreferrer">GitHub</a>
     </div></header>
     <main className="shell main-view" ref={mainRef} tabIndex={-1}
       aria-label={view === "home" ? "Home" : views.find((item) => item.id === view)?.label}>
@@ -105,6 +109,11 @@ export function App() {
           <button type="button" className="primary" onClick={() => showView("discover")}>Start</button>
           <button type="button" className="secondary" onClick={() => showView("catalogue")}>See catalogue</button>
         </div>
+        <ol className="landing-steps" aria-label="How it works">
+          <li><span aria-hidden="true">01</span>Upload a song</li>
+          <li><span aria-hidden="true">02</span>Choose what matters</li>
+          <li><span aria-hidden="true">03</span>Explore up to five matches</li>
+        </ol>
       </section>}
       {hasStarted && <div className="workspace" hidden={view !== "discover"}>
         <div hidden={stage !== "form"}>
