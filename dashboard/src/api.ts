@@ -50,6 +50,13 @@ export interface TrackPage {
   next_cursor: number | null;
 }
 
+export interface TrackAnalysis {
+  track_id: string;
+  version: string;
+  duration_s: number;
+  features: Record<string, { state: string; descriptors: unknown; quality: string[]; version: string }>;
+}
+
 export interface Profile {
   profile_id: string;
   observation_count: number;
@@ -85,11 +92,11 @@ export function getSearchJob(jobId: string): Promise<SearchJob> {
 }
 
 export function getTracks(query: string, cursor: number): Promise<TrackPage> {
-  const params = new URLSearchParams({ query, limit: "25", cursor: String(cursor) });
+  const params = new URLSearchParams({ query, limit: "8", cursor: String(cursor) });
   return request(`/v1/tracks?${params}`);
 }
 
-export function getTrackAnalysis(trackId: string): Promise<unknown> {
+export function getTrackAnalysis(trackId: string): Promise<TrackAnalysis> {
   return request(`/v1/tracks/${encodeURIComponent(trackId)}/analysis`);
 }
 

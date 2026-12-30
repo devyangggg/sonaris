@@ -44,10 +44,8 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   vi.stubGlobal("crypto", { randomUUID: () => "feedback-1" });
   mount();
   const user = userEvent.setup();
-  for (const checkbox of document.querySelectorAll<HTMLInputElement>("#aspects input[type=checkbox]")) {
-    if (checkbox.closest("label")?.textContent?.includes("drums")) continue;
-    await user.click(checkbox);
-  }
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByLabelText("drums"));
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
   await user.click(screen.getByText("Optional catalogue enrollment"));
@@ -63,9 +61,13 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   expect(results).not.toBeNull();
   expect(within(results as HTMLElement).getAllByRole("article")).toHaveLength(5);
   expect(screen.queryByText("Numeric track 6")).toBeNull();
+  expect(within(results as HTMLElement).getByText("90.0 / 100")).toBeTruthy();
+  expect(within(results as HTMLElement).getAllByText("Coverage 100.0%")).toHaveLength(5);
   expect(screen.getByText(/Enrollment: enrolled/)).toBeTruthy();
   expect(screen.getByText(/Training permitted: no/)).toBeTruthy();
 
+  const catalogueRequest = fetchMock.mock.calls.find(([path]) => path.startsWith("/v1/tracks?"));
+  expect(new URL(String(catalogueRequest![0]), "http://localhost").searchParams.get("limit")).toBe("8");
   const upload = fetchMock.mock.calls.find(([path, init]) => path === "/v1/search/jobs" && init?.method === "POST");
   expect(upload).toBeDefined();
   const body = upload![1]!.body as FormData;
@@ -78,7 +80,8 @@ test("uploads a chosen aspect, shows only five ranked matches and stores feedbac
   await user.click(within(results as HTMLElement).getAllByRole("button", { name: "Like" })[0]);
   await screen.findByRole("button", { name: "Liked ✓" });
   await user.click(screen.getByRole("button", { name: "View profile" }));
-  await waitFor(() => expect(screen.getByText(/"observation_count": 1/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("1 feedback event")).toBeTruthy());
+  expect(screen.getByText("Liked: 1")).toBeTruthy();
 });
 
 test("refuses an all-zero selection before sending an upload", async () => {
@@ -91,11 +94,179 @@ test("refuses an all-zero selection before sending an upload", async () => {
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "numeric.wav", { type: "audio/wav" }));
   expect((screen.getByLabelText("Reference audio") as HTMLInputElement).files?.length).toBe(1);
-  for (const input of document.querySelectorAll<HTMLInputElement>("#aspects input[type=number]")) {
+  await user.click(screen.getByText("Adjust aspect weights"));
+  for (const input of document.querySelectorAll<HTMLInputElement>(".weight-grid input[type=number]")) {
     await user.clear(input);
     await user.type(input, "0");
   }
   await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
   expect(screen.getByRole("alert").textContent).toContain("positive weight");
   expect(fetchMock.mock.calls.every(([path]) => path !== "/v1/search/jobs")).toBe(true);
+});
+
+test("validates aspect selection and enrollment details before upload", async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    throw new Error(`Unexpected request ${path}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  mount();
+  const user = userEvent.setup();
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  expect(screen.getByRole("alert").textContent).toContain("Select at least one aspect");
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Clear all" }));
+  await user.click(screen.getByLabelText("drums"));
+  await user.click(screen.getByText("Optional catalogue enrollment"));
+  await user.click(screen.getByLabelText("Request enrollment"));
+  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  expect(screen.getByRole("alert").textContent).toContain("approved rights ID");
+  expect(fetchMock.mock.calls.every(([path]) => path !== "/v1/search/jobs")).toBe(true);
+});
+
+test("shows pending progress and a single upload error", async () => {
+  const uploadGate = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    if (path.startsWith("/v1/tracks?")) return Promise.resolve(response({ tracks: [], next_cursor: null }));
+    return uploadGate.promise;
+  }));
+  mount();
+  const user = userEvent.setup();
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  expect(screen.getByText("Uploading reference…", { selector: "#job-status" })).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("value")).toBeNull();
+  uploadGate.reject(new Error("Upload failed"));
+  await screen.findByText(/Search could not be completed: Upload failed/);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
+
+test("reports failed analysis as an actionable error", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    if (path === "/v1/search/jobs") return response({ job_id: "q1" }, 202);
+    return response({ job_id: "q1", status: "failed", error: { message: "No usable drums" } });
+  }));
+  mount();
+  const user = userEvent.setup();
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("No usable drums");
+  expect(alert.textContent).toContain("Try another search");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+test("shows catalogue and profile loading before their empty states", async () => {
+  const catalogueGate = Promise.withResolvers<Response>();
+  const profileGate = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    if (path.startsWith("/v1/tracks?")) return catalogueGate.promise;
+    if (path === "/v1/profiles/local") return profileGate.promise;
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  mount();
+  expect(screen.getByText("Loading catalogue…")).toBeTruthy();
+  catalogueGate.resolve(response({ tracks: [], next_cursor: null }));
+  await screen.findByText(/No approved tracks yet/);
+  await userEvent.click(screen.getByRole("button", { name: "View profile" }));
+  expect(screen.getByText("Loading profile…")).toBeTruthy();
+  profileGate.resolve(response({ profile_id: "local", observation_count: 0, events: [] }));
+  await screen.findByText("0 feedback events");
+});
+
+test("shows empty results without a top-five label", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    if (path === "/v1/search/jobs") return response({ job_id: "q1" }, 202);
+    return response({ job_id: "q1", status: "completed", results: [] });
+  }));
+  mount();
+  const user = userEvent.setup();
+  await user.upload(screen.getByLabelText("Reference audio"), new File(["signal"], "query.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: /Analyze reference/i }));
+  await screen.findByText(/No eligible comparable matches/);
+  expect(screen.queryByText(/Showing the five highest-scoring matches/)).toBeNull();
+});
+
+test("shows catalogue analysis and profile summaries without repeated IDs", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [
+      { track_id: "track-secret-id", title: "Example", artist: "Artist", analysis_status: "ready" },
+    ], next_cursor: null });
+    if (path === "/v1/tracks/track-secret-id/analysis") return response({
+      track_id: "track-secret-id", version: "v1", duration_s: 120,
+      features: { drums: { state: "ready", quality: [], descriptors: {}, version: "v1" } },
+    });
+    if (path === "/v1/profiles/local") return response({ profile_id: "local", observation_count: 0, events: [] });
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  mount();
+  const user = userEvent.setup();
+  await screen.findByText("Example");
+  expect(document.querySelector(".track-row")?.textContent).not.toContain("track-secret-id");
+  await user.click(screen.getByRole("button", { name: "Explore" }));
+  await screen.findByText("drums · ready");
+  expect(screen.getByText(/Duration: 120 seconds/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "View profile" }));
+  await screen.findByText("No feedback recorded for this profile.");
+  expect(screen.getByText("0 feedback events")).toBeTruthy();
+});
+
+test("reports catalogue search emptiness and profile reset", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    if (path === "/v1/profiles/local" && init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/v1/profiles/local") return response({ profile_id: "local", observation_count: 0, events: [] });
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  vi.stubGlobal("confirm", () => true);
+  mount();
+  const user = userEvent.setup();
+  await screen.findByText(/No approved tracks yet/);
+  await user.type(screen.getByLabelText("Search catalogue"), "missing");
+  await user.click(within(document.querySelector("#catalogue") as HTMLElement).getByRole("button", { name: "Search" }));
+  await screen.findByText(/No tracks match this search/);
+  await user.click(screen.getByRole("button", { name: "View profile" }));
+  await screen.findByText("0 feedback events");
+  await user.click(screen.getByRole("button", { name: "Reset profile" }));
+  await screen.findByText("Profile and its feedback were reset.");
+  expect(screen.queryByText("0 feedback events")).toBeNull();
+});
+
+test("only offers reset for the viewed profile", async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ tracks: [], next_cursor: null });
+    if (path === "/v1/profiles/local") return response({ profile_id: "local", observation_count: 0, events: [] });
+    throw new Error(`Unexpected request ${path}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  mount();
+  const user = userEvent.setup();
+  const reset = screen.getByRole("button", { name: "Reset profile" }) as HTMLButtonElement;
+  expect(reset.disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "View profile" }));
+  await screen.findByText("0 feedback events");
+  expect(reset.disabled).toBe(false);
+  await user.clear(screen.getByLabelText("Profile ID"));
+  await user.type(screen.getByLabelText("Profile ID"), "another");
+  expect(reset.disabled).toBe(true);
+  expect(fetchMock.mock.calls.every(([path]) => path !== "/v1/profiles/another")).toBe(true);
+});
+
+
+test("catalogue and profile errors offer a retry path", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.startsWith("/v1/tracks?")) return response({ detail: "Catalogue offline" }, 503);
+    if (path === "/v1/profiles/local") return response({ detail: "Profile offline" }, 503);
+    throw new Error(`Unexpected request ${path}`);
+  }));
+  mount();
+  await screen.findByText(/Catalogue unavailable: Catalogue offline/);
+  await userEvent.click(screen.getByRole("button", { name: "View profile" }));
+  await screen.findByText(/Profile unavailable: Profile offline/);
+  expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
 });

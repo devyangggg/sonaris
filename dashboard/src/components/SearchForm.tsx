@@ -9,10 +9,9 @@ export interface SearchSubmission {
 interface Props {
   onSubmit: (submission: SearchSubmission) => void;
   pending: boolean;
-  requestError?: string;
 }
 
-export function SearchForm({ onSubmit, pending, requestError }: Props) {
+export function SearchForm({ onSubmit, pending }: Props) {
   const [audio, setAudio] = useState<File | null>(null);
   const [selected, setSelected] = useState<Aspect[]>([...ASPECTS]);
   const [weights, setWeights] = useState<Record<Aspect, string>>(
@@ -76,17 +75,21 @@ export function SearchForm({ onSubmit, pending, requestError }: Props) {
   return (
     <section className="panel" aria-labelledby="search-heading">
       <div className="section-heading">
-        <div><p className="eyebrow">01 / REFERENCE</p><h2 id="search-heading">Build a search</h2></div>
-        <span className="pill">PRIVATE BY DEFAULT</span>
+        <h2 id="search-heading">New search</h2>
       </div>
-      <form id="search-form" noValidate onSubmit={submit}>
+      <form id="search-form" noValidate onSubmit={submit} onChangeCapture={() => setValidationError("")}>
         <label htmlFor="audio">Reference audio</label>
         <input id="audio" type="file" accept=".wav,.flac,.ogg,audio/wav,audio/flac,audio/ogg" required
           onChange={(event) => setAudio(event.target.files?.[0] ?? null)} />
-        <p className="hint">Use a file you are authorized to analyze. Uploads are transient unless separately approved for enrollment.</p>
+        <p className="hint">WAV, FLAC, or OGG. Use only files you can analyze; uploads stay temporary unless approved for enrollment.</p>
         <fieldset>
           <legend>Matching aspects</legend>
-          <p className="hint">Select at least one. Weights control their relative contribution; unavailable aspects are ignored.</p>
+          <p className="hint">Select at least one aspect. Unavailable aspects are ignored.</p>
+          <div className="aspect-toolbar">
+            <span className="selected-count">{selected.length} selected</span>
+            <button type="button" className="secondary" onClick={() => { setSelected([...ASPECTS]); setValidationError(""); }}>Select all</button>
+            <button type="button" className="secondary" onClick={() => { setSelected([]); setValidationError(""); }}>Clear all</button>
+          </div>
           <div id="aspects" className="aspect-grid">
             {ASPECTS.map((aspect) => (
               <label className="aspect" key={aspect}>
@@ -96,12 +99,22 @@ export function SearchForm({ onSubmit, pending, requestError }: Props) {
                     : current.filter((item) => item !== aspect));
                 }} />
                 <span>{aspect}</span>
-                <input type="number" aria-label={`${aspect} weight`} min="0" step="any"
-                  disabled={!selected.includes(aspect)} value={weights[aspect]}
-                  onChange={(event) => setWeights((current) => ({ ...current, [aspect]: event.target.value }))} />
               </label>
             ))}
           </div>
+          <details className="weight-settings">
+            <summary>Adjust aspect weights</summary>
+            <p className="hint">Weights set relative contribution and default to 1. At least one selected weight must be positive.</p>
+            <div className="weight-grid">
+              {selected.map((aspect) => <label className="weight-control" key={aspect}>
+                {aspect}
+                <input type="number" aria-label={`${aspect} weight`} min="0" step="any"
+                  value={weights[aspect]}
+                  onChange={(event) => setWeights((current) => ({ ...current, [aspect]: event.target.value }))} />
+              </label>)}
+              {!selected.length && <p className="hint">Choose an aspect above to set its weight.</p>}
+            </div>
+          </details>
         </fieldset>
         <details>
           <summary>Optional catalogue enrollment</summary>
@@ -120,10 +133,10 @@ export function SearchForm({ onSubmit, pending, requestError }: Props) {
           </div>}
         </details>
         <button className="primary" type="submit" id="submit" disabled={pending}>
-          {pending ? "Uploading reference…" : "Analyze reference"} <span aria-hidden="true">↗</span>
+          {pending ? "Uploading reference…" : "Analyze reference"}
         </button>
-        {(validationError || requestError) && <p id="search-error" className="message error" role="alert">
-          {validationError || requestError}
+        {validationError && <p id="search-error" className="message error" role="alert">
+          {validationError}
         </p>}
       </form>
     </section>

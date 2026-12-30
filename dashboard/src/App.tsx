@@ -44,19 +44,17 @@ export function App() {
     </div></header>
     <main className="shell">
       <section className="hero" id="search">
-        <p className="eyebrow">WHOLE-SONG DISCOVERY</p>
-        <h1>Find the sound<br /><em>behind the song.</em></h1>
-        <p>Compare a reference against your approved catalogue. Choose what matters, then explore the evidence behind each match.</p>
-        <p className="notice">Local analysis · Up to five matches · No playback</p>
+        <h1>Start with a song.<br /><em>Find your next one.</em></h1>
+        <p>Upload a song you like, choose what to match, and explore up to five tracks from your approved catalogue.</p>
       </section>
       <div className="workspace">
-        <SearchForm onSubmit={submit} pending={upload.isPending} requestError={upload.isError ? error : undefined} />
+        <SearchForm onSubmit={submit} pending={upload.isPending} />
         <Results jobId={jobId} job={job.data} aspects={submittedAspects} profileId={profileId}
           uploading={upload.isPending} error={error} />
       </div>
       <Catalogue />
       <ProfilePanel profileId={profileId} onProfileIdChange={setProfileId} />
     </main>
-    <footer className="shell">SONARIS <span> / whole-song analysis, not playback</span></footer>
+    <footer className="shell">SONARIS <span> / whole-song comparison · no playback</span></footer>
   </>;
 }

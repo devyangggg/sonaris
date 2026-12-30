@@ -5,6 +5,10 @@ function percent(value: number | undefined): string {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "Not available";
 }
 
+function score(value: number | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)} / 100` : "Not available";
+}
+
 function ResultCard({ hit, aspects, profileId, queryId }: {
   hit: SearchHit;
   aspects: Aspect[];
@@ -21,27 +25,30 @@ function ResultCard({ hit, aspects, profileId, queryId }: {
     <article className="card">
       <div className="card-head">
         <div><span className="rank">{String(hit.rank).padStart(2, "0")}</span>
-          <h3>{hit.title || hit.track_id}</h3><p>{hit.artist || "Unknown artist"}</p>
+          <h3>{hit.title || "Untitled track"}</h3><p>{hit.artist || "Unknown artist"}</p>
         </div>
-        <div className="score">{percent(hit.score)}<small>Similarity</small></div>
+        <div className="score">{score(hit.score)}<small>Match score</small></div>
       </div>
-      <div className="metrics"><span>Coverage {percent(hit.coverage)}</span><span>ID: {hit.track_id}</span></div>
-      <div className="aspect-states">
-        {aspects.map((name) => {
-          const info = hit.aspects?.[name];
-          const detail: { state?: string; score?: number; quality?: string[] } =
-            typeof info === "number" ? { state: "compared", score: info }
-              : info && typeof info === "object" ? info : { state: "not compared" };
-          return <span key={name} className="aspect-state">
-            {name}: {detail.state ?? "unknown"}
-            {typeof detail.score === "number" ? ` · ${percent(detail.score)}` : ""}
-            {"quality" in detail && Array.isArray(detail.quality) && detail.quality.length
-              ? ` · ${detail.quality.join(", ")}` : ""}
-          </span>;
-        })}
-      </div>
-      {hit.explanation?.map((line, index) => <p key={`${line}-${index}`}>{line}</p>)}
-      <div className="metrics">
+      <div className="metrics"><span>Coverage {percent(hit.coverage)}</span></div>
+      <details className="result-detail">
+        <summary>Compared aspects</summary>
+        <div className="aspect-states">
+          {aspects.map((name) => {
+            const info = hit.aspects?.[name];
+            const detail: { state?: string; score?: number; quality?: string[] } =
+              typeof info === "number" ? { state: "compared", score: info }
+                : info && typeof info === "object" ? info : { state: "not compared" };
+            return <span key={name} className="aspect-state">
+              {name}: {detail.state ?? "unknown"}
+              {typeof detail.score === "number" ? ` · ${score(detail.score)}` : ""}
+              {"quality" in detail && Array.isArray(detail.quality) && detail.quality.length
+                ? ` · ${detail.quality.join(", ")}` : ""}
+            </span>;
+          })}
+        </div>
+        {hit.explanation?.map((line, index) => <p key={`${line}-${index}`}>{line}</p>)}
+      </details>
+      <div className="result-actions">
         {(["like", "dislike"] as const).map((eventType) =>
           <button key={eventType} type="button" className="secondary" disabled={feedback.isPending || !profileId.trim()}
             onClick={() => feedback.mutate(eventType)}>
@@ -74,39 +81,42 @@ export function Results({ jobId, job, aspects, profileId, uploading, error }: {
 }) {
   const status = job?.status.toLowerCase();
   const count = job?.results?.length ?? 0;
-  let message = "Your results will appear here after analysis.";
-  if (uploading) message = "Uploading reference…";
-  else if (error) message = `Search could not be completed: ${error}`;
-  else if (status === "completed") {
-    message = `Job ${jobId} complete. ${count === 0 ? "No eligible comparable matches were found."
-      : count < 5 ? `Showing ${count} of up to five eligible matches.` : "Showing the five highest-scoring matches."}`;
-  } else if (job && isTerminal(status)) {
-    const detail = typeof job.error === "string" ? job.error : job.error?.message;
-    message = `Job ${jobId} ${status}${detail ? `: ${detail}` : "."}`;
-  } else if (job) message = `Job ${jobId} · ${job.stage || status}`;
-  else if (jobId) message = `Waiting for job ${jobId}…`;
+  const completed = status === "completed" || status === "complete" || status === "success" || status === "succeeded";
+  const failed = Boolean(error || (job && isTerminal(status) && !completed));
+  const pending = !failed && !completed && (uploading || Boolean(jobId));
+  const state = failed ? "error" : completed ? "complete" : pending ? "pending" : "idle";
+  let message = "Choose a reference and matching aspects to start a search.";
+  if (error) message = `Search could not be completed: ${error}`;
+  else if (failed) {
+    const detail = typeof job?.error === "string" ? job.error : job?.error?.message;
+    message = `Search ${status}${detail ? `: ${detail}` : "."} Try another search.`;
+  } else if (completed) {
+    message = count === 0 ? "No eligible comparable matches were found. Try different aspects or a different reference."
+      : count < 5 ? `Showing ${count} of up to five eligible matches.` : "Showing the five highest-scoring matches.";
+  } else if (uploading) message = "Uploading reference…";
+  else if (job) message = `Analyzing reference · ${job.stage || status}`;
+  else if (jobId) message = "Waiting for analysis…";
 
   const progress = job?.progress;
   const enrollment = job?.enrollment;
   return (
     <section className="panel results-panel" aria-labelledby="results-heading">
       <div className="section-heading">
-        <div><p className="eyebrow">02 / RESULTS</p><h2 id="results-heading">Closest matches</h2></div>
-        <span className="pill">TOP FIVE</span>
+        <h2 id="results-heading">Closest matches</h2>
       </div>
-      <p className="hint">Similarity is a normalized model score, not a probability of enjoyment. Coverage shows the share of selected, available reference weight compared.</p>
-      <div id="job-status" className="status" role="status" aria-live="polite">{message}</div>
-      {typeof progress === "number" && Number.isFinite(progress) && !isTerminal(status) &&
-        <progress id="progress" max="100" value={Math.max(0, Math.min(100, progress <= 1 ? progress * 100 : progress))} aria-label="Analysis progress" />}
+      <p className="results-intro">Scores rank audio similarity from 0–100, not how much you will like a track. Coverage shows how much of your chosen sound could be compared.</p>
+      <div id="job-status" className={`status status--${state}`} role={failed ? "alert" : "status"}>{message}</div>
+      {pending && <progress id="progress" max="100"
+        value={typeof progress === "number" && Number.isFinite(progress) ? Math.max(0, Math.min(100, progress <= 1 ? progress * 100 : progress)) : undefined}
+        aria-label="Search progress" />}
       {enrollment && <p id="enrollment-status" className="hint" aria-live="polite">
-        Enrollment: {enrollment.status}{enrollment.reason ? ` — ${enrollment.reason}` : ""}
-        {enrollment.track_id ? ` · Track ${enrollment.track_id}` : ""}.
+        Enrollment: {enrollment.status}{enrollment.reason ? ` — ${enrollment.reason}` : ""}.
         {typeof enrollment.training_permitted === "boolean"
           ? ` Training permitted: ${enrollment.training_permitted ? "yes" : "no"}.`
           : " Training requires separate permission."}
       </p>}
       <div id="results" className="cards">
-        {status === "completed" && job?.results?.slice(0, 5).map((hit) =>
+        {completed && job?.results?.slice(0, 5).map((hit) =>
           <ResultCard key={hit.track_id} hit={hit} aspects={aspects} profileId={profileId} queryId={jobId || ""} />)}
       </div>
     </section>
