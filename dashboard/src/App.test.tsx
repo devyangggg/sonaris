@@ -42,7 +42,12 @@ test("landing offers both catalogue actions and a GitHub link without fetching t
   expect(screen.queryByLabelText("Profile ID")).toBeNull();
   expect(screen.queryByRole("button", { name: "Discover" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Profile" })).toBeNull();
-  expect(screen.queryByRole("contentinfo")).toBeNull();
+  const footer = screen.getByRole("contentinfo");
+  expect(footer.textContent?.trim()).toBe("Made by Devyang");
+  const linkedin = within(footer).getByRole("link", { name: "Devyang" }) as HTMLAnchorElement;
+  expect(linkedin.href).toBe("https://www.linkedin.com/in/devyang-sharma/");
+  expect(linkedin.target).toBe("_blank");
+  expect(linkedin.rel).toContain("noopener");
   expect(fetchMock).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
   expect(screen.getByRole("heading", { name: "Choose a reference" })).toBeTruthy();
@@ -55,6 +60,7 @@ test("header Catalogue opens the same in-app browsing view", async () => {
   const url = window.location.href;
   await userEvent.click(screen.getByRole("button", { name: "Catalogue" }));
   await screen.findByText(/No approved tracks yet/);
+  expect(screen.getByRole("contentinfo").textContent?.trim()).toBe("Made by Devyang");
   expect(window.location.href).toBe(url);
   await userEvent.click(screen.getByRole("button", { name: "SONARIS" }));
   expect(screen.getByRole("heading", { level: 1, name: "Start with a song. Find your next one." })).toBeTruthy();

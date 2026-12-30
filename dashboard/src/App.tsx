@@ -131,6 +131,10 @@ export function App() {
       {view === "catalogue" && <Catalogue />}
       {view === "profile" && <ProfilePanel profileId={profileId} onProfileIdChange={setProfileId} />}
     </main>
-    {view !== "home" && <footer className="shell">SONARIS <span> / whole-song comparison · no playback</span></footer>}
+    <footer className="shell">
+      <span>Made by</span>{" "}
+      <a href="https://www.linkedin.com/in/devyang-sharma/" target="_blank"
+        rel="noopener noreferrer">Devyang</a>
+    </footer>
   </>;
 }
