@@ -99,7 +99,7 @@ export function App() {
       <a className="header-github" href="https://github.com/devyangggg/sonaris" target="_blank"
         rel="noopener noreferrer">GitHub</a>
     </div></header>
-    <main className="shell main-view" ref={mainRef} tabIndex={-1}
+    <main className={`shell main-view${view === "home" ? " home-view" : ""}`} ref={mainRef} tabIndex={-1}
       aria-label={view === "home" ? "Home" : views.find((item) => item.id === view)?.label}>
       {view === "home" && <section className="landing" aria-labelledby="landing-heading">
         <h1 id="landing-heading" className="landing-title">Start with a song.<br />
